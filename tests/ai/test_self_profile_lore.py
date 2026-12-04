@@ -23,7 +23,7 @@ def test_birthday_question_uses_local_route_and_finds_local_fact():
     assert any("6월 6일" in row.get("content", "") for row in references)
 
 
-def test_chat_llm_does_not_offer_web_for_self_profile():
+def test_chat_llm_leaves_self_profile_search_to_model():
     llm = object.__new__(LLM)
     llm.settings = SimpleNamespace(chat_web_search=True, runtime_default_location="")
-    assert llm._web_search_mode("리오야 생일 언제야?", []) == "none"
+    assert llm._web_search_mode("리오야 생일 언제야?", []) == "auto"

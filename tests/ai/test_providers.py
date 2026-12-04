@@ -1,4 +1,7 @@
 import asyncio
+import json
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
 
@@ -11,10 +14,99 @@ from rio_bot.ai.providers import (
     ProviderAPIError,
     ProviderTimeoutError,
     _gemini_input,
+    _gemini_rate_limit_delay,
     _GeminiResponses,
     _OpenRouterResponses,
     normalize_provider,
 )
+
+
+def test_gemini_rate_limit_accepts_http_date_and_skips_long_retry_info():
+    retry_at = datetime.now(UTC) + timedelta(seconds=5)
+    response = httpx.Response(429, headers={"Retry-After": format_datetime(retry_at)},
+                              json={"error": {"code": "too_many_requests"}})
+    delay = _gemini_rate_limit_delay(response)
+    assert delay is not None and 3 <= delay <= 5
+    response = httpx.Response(429, json={"error": {"details": [{
+        "@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "60s",
+    }]}})
+    assert _gemini_rate_limit_delay(response) is None
+
+
+@pytest.mark.asyncio
+async def test_gemini_retry_wait_can_be_cancelled(monkeypatch):
+    sleep = AsyncMock(side_effect=asyncio.CancelledError)
+    monkeypatch.setattr("rio_bot.ai.providers.asyncio.sleep", sleep)
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(429, json={"error": {"code": "too_many_requests"}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        with pytest.raises(asyncio.CancelledError):
+            await _GeminiResponses(http).create(model="test", input="safe")
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("headers,details,delay", [
+    ({}, [], 1.0),
+    ({"Retry-After": "3"}, [], 3.0),
+    ({}, [{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "2.5s"}], 2.5),
+    ({"Retry-After": "2"}, [{"@type": "type.googleapis.com/google.rpc.RetryInfo",
+                              "retryDelay": "4s"}], 4.0),
+    ({"Retry-After": "invalid"}, [{"retryDelay": "invalid"}], 1.0),
+])
+async def test_gemini_429_retries_same_request_once_after_delay(monkeypatch, headers, details, delay):
+    requests = []
+    sleep = AsyncMock()
+    monkeypatch.setattr("rio_bot.ai.providers.asyncio.sleep", sleep)
+
+    def handler(request):
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            return httpx.Response(429, headers=headers, json={"error": {
+                "code": "too_many_requests", "message": "temporary", "details": details,
+            }})
+        return httpx.Response(200, json={"status": "completed", "steps": [
+            {"type": "model_output", "content": [{"type": "text", "text": "success"}]},
+        ]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        result = await _GeminiResponses(http).create(model="test", input="safe", store=False)
+    assert result.output_text == "success"
+    assert len(requests) == 2 and requests[0] == requests[1]
+    sleep.assert_awaited_once_with(delay)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,code,headers,expected_calls", [
+    (429, "too_many_requests", {}, 2),
+    (429, "quota_exceeded", {}, 1),
+    (429, "too_many_requests", {"Retry-After": "60"}, 1),
+    (400, "invalid_request", {}, 1),
+    (401, "authentication", {}, 1),
+    (403, "permission_denied", {}, 1),
+    (503, "service_unavailable", {}, 1),
+])
+async def test_gemini_429_is_bounded_and_does_not_retry_terminal_errors(
+    monkeypatch, status, code, headers, expected_calls,
+):
+    sleep = AsyncMock()
+    monkeypatch.setattr("rio_bot.ai.providers.asyncio.sleep", sleep)
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(status, headers=headers, json={"error": {"code": code}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        with pytest.raises(ProviderAPIError) as caught:
+            await _GeminiResponses(http).create(model="test", input="safe")
+    assert caught.value.status_code == status
+    assert len(calls) == expected_calls
+    assert sleep.await_count == expected_calls - 1
 
 
 def test_gemini_client_defaults_to_an_8_second_timeout():

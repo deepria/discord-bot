@@ -8,8 +8,9 @@ from urllib.parse import unquote, urlsplit
 from .web_search_text import _field
 
 LOCAL_PLACE_POLICY = """[실제 매장 추천]
-검색 도구를 사용해 확인하세요. local_recommendation_request의 현재 화자 요청과
-지역만 검색 조건으로 사용하세요.
+실제 매장을 추천할 근거가 필요하면 검색 도구로 확인하세요. 지역이나 조건을 먼저 물어볼 필요가
+있으면 검색 없이 자연스럽게 질문하세요. 검색할 때 local_recommendation_request의 현재 화자
+요청과 지역만 검색 조건으로 사용하세요. 검색 기능이 없으면 확인된 매장을 추천할 수 없다고 하세요.
 요청한 위치와 메뉴 조건을 충족하는 매장을 찾고, 매장별로 상호와 구체적인 주소를
 한 줄에 '매장 | 상호(필요시 지점 포함) | 도로명과 번지' 형식으로 쓰세요. 각 줄 전체에
 해당 상호와 주소를 함께 뒷받침하는 개별 매장 페이지의 실제 검색 인용을 붙이세요.

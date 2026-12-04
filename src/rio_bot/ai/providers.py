@@ -1,8 +1,12 @@
 """Model-provider adapters for the bot runtime."""
 
+import asyncio
 import json
 import logging
+import math
 import mimetypes
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from types import SimpleNamespace as NS
 from urllib.parse import urlsplit
 
@@ -116,6 +120,45 @@ def _gemini_http_error(response: httpx.Response) -> ProviderAPIError:
                 code = str(raw_code)
             message = error.get("message") if isinstance(error.get("message"), str) else ""
     return ProviderAPIError("gemini", response.status_code, code=code, message=message)
+
+
+def _gemini_rate_limit_delay(response: httpx.Response) -> float | None:
+    """Honor short server delays, without holding a Discord turn for a quota reset."""
+    if response.status_code != 429 or _gemini_http_error(response).error_code == "quota_exceeded":
+        return None
+    delays = [1.0]
+    retry_after = response.headers.get("Retry-After", "")
+    if retry_after:
+        try:
+            seconds = float(retry_after)
+        except ValueError:
+            try:
+                retry_at = parsedate_to_datetime(retry_after)
+                if retry_at.tzinfo is None:
+                    retry_at = retry_at.replace(tzinfo=UTC)
+                seconds = (retry_at - datetime.now(UTC)).total_seconds()
+            except (TypeError, ValueError, OverflowError):
+                seconds = 0.0
+        if math.isfinite(seconds):
+            delays.append(seconds)
+    try:
+        error = response.json().get("error", {})
+        details = error.get("details", []) if isinstance(error, dict) else []
+    except (ValueError, AttributeError):
+        details = []
+    for detail in details if isinstance(details, list) else []:
+        if not isinstance(detail, dict) or detail.get("@type") != "type.googleapis.com/google.rpc.RetryInfo":
+            continue
+        delay = detail.get("retryDelay", "")
+        if isinstance(delay, str) and delay.endswith("s"):
+            try:
+                seconds = float(delay[:-1])
+            except ValueError:
+                continue
+            if math.isfinite(seconds):
+                delays.append(seconds)
+    delay = max(delays)
+    return delay if delay <= 10.0 else None
 
 
 def _gemini_image_block(image_url: str):
@@ -294,7 +337,13 @@ class _GeminiResponses:
 
     async def _post(self, payload):
         try:
-            return await self.http.post(GEMINI_INTERACTIONS_URL, json=payload)
+            response = await self.http.post(GEMINI_INTERACTIONS_URL, json=payload)
+            delay = _gemini_rate_limit_delay(response)
+            if delay is not None:
+                log.warning("Gemini HTTP 429; retrying once after %.3f seconds", delay)
+                await asyncio.sleep(delay)
+                response = await self.http.post(GEMINI_INTERACTIONS_URL, json=payload)
+            return response
         except httpx.TimeoutException as exc:
             raise ProviderTimeoutError("gemini", exc) from exc
 

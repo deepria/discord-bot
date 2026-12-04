@@ -50,14 +50,14 @@ def test_discord_runtime_uses_chat_llm():
 
 
 @pytest.mark.asyncio
-async def test_relation_question_requires_search_without_local_evidence(chat_llm):
+async def test_relation_question_lets_model_choose_search_without_local_evidence(chat_llm):
     llm, calls = chat_llm
     store = Store(":memory:")
     try:
         await llm.answer(store, Scope(None, 20, 100), "사용자", "나기사 만나본 적 있어?")
         payload = calls[-1]
         assert payload["tools"] == [{"type": "web_search", "search_context_size": "low"}]
-        assert payload["tool_choice"] == "required"
+        assert "tool_choice" not in payload
         assert "외부 확인" in payload["instructions"]
         assert "세계관 외부 확인" in payload["instructions"]
         assert "세계관 사실 질문" in payload["instructions"]
@@ -67,7 +67,7 @@ async def test_relation_question_requires_search_without_local_evidence(chat_llm
 
 
 @pytest.mark.asyncio
-async def test_relation_question_still_searches_with_one_local_fact(chat_llm):
+async def test_relation_question_offers_search_with_one_local_fact(chat_llm):
     llm, calls = chat_llm
     llm.lore = LoreIndex([{
         "id": "test.rio.nagisa.meeting",
@@ -83,7 +83,7 @@ async def test_relation_question_still_searches_with_one_local_fact(chat_llm):
     try:
         await llm.answer(store, Scope(None, 20, 100), "사용자", "나기사 만나본 적 있어?")
         payload = calls[-1]
-        assert payload["tool_choice"] == "required"
+        assert "tool_choice" not in payload
         assert payload["tools"][0]["search_context_size"] == "low"
         reference = json.loads(payload["input"][0]["content"].split("\n", 1)[1])
         assert reference["lore_reference"][0]["reference"] == "test.rio.nagisa.meeting"
@@ -92,7 +92,7 @@ async def test_relation_question_still_searches_with_one_local_fact(chat_llm):
 
 
 @pytest.mark.asyncio
-async def test_simple_fact_with_local_world_fact_has_no_web_tool_overhead(chat_llm):
+async def test_simple_fact_with_local_world_fact_keeps_optional_web_tool(chat_llm):
     llm, calls = chat_llm
     llm.lore = LoreIndex([{
         "id": "test.rio.weapon",
@@ -108,9 +108,9 @@ async def test_simple_fact_with_local_world_fact_has_no_web_tool_overhead(chat_l
     try:
         await llm.answer(store, Scope(None, 20, 100), "사용자", "총 이름 뭐야?")
         payload = calls[-1]
-        assert "tools" not in payload
+        assert payload["tools"] == [{"type": "web_search", "search_context_size": "low"}]
         assert "tool_choice" not in payload
-        assert "[외부 확인]" not in payload["instructions"]
+        assert "[외부 확인]" in payload["instructions"]
         assert "세계관 사실 질문" in payload["instructions"]
     finally:
         store.close()
@@ -123,7 +123,7 @@ async def test_named_who_question_is_world_fact_not_self_identity(chat_llm):
     try:
         await llm.answer(store, Scope(None, 20, 100), "사용자", "나기사 누구야?")
         payload = calls[-1]
-        assert payload["tool_choice"] == "required"
+        assert "tool_choice" not in payload
         assert payload["tools"][0]["search_context_size"] == "low"
         assert "세계관 사실 질문" in payload["instructions"]
     finally:
@@ -131,13 +131,13 @@ async def test_named_who_question_is_world_fact_not_self_identity(chat_llm):
 
 
 @pytest.mark.asyncio
-async def test_current_release_question_requires_search(chat_llm):
+async def test_current_release_question_offers_search(chat_llm):
     llm, calls = chat_llm
     store = Store(":memory:")
     try:
         await llm.answer(store, Scope(None, 20, 100), "사용자", "한섭에 지금 어디까지 공개됐어?")
         payload = calls[-1]
-        assert payload["tool_choice"] == "required"
+        assert "tool_choice" not in payload
         assert payload["tools"] == [{"type": "web_search", "search_context_size": "low"}]
         assert "현재 정보" in payload["instructions"]
     finally:
@@ -145,13 +145,13 @@ async def test_current_release_question_requires_search(chat_llm):
 
 
 @pytest.mark.asyncio
-async def test_clock_question_uses_runtime_context_without_search(chat_llm):
+async def test_clock_question_keeps_runtime_context_and_optional_search(chat_llm):
     llm, calls = chat_llm
     store = Store(":memory:")
     try:
         await llm.answer(store, Scope(None, 20, 100), "사용자", "지금 몇 시야?")
         payload = calls[-1]
-        assert "tools" not in payload
+        assert payload["tools"] == [{"type": "web_search", "search_context_size": "low"}]
         assert "tool_choice" not in payload
         assert "[현재 시점]" in payload["instructions"]
         assert "Asia/Seoul" in payload["instructions"]
@@ -174,21 +174,21 @@ async def test_location_dependent_live_question_is_optional_without_default_loca
 
 
 @pytest.mark.asyncio
-async def test_default_location_allows_forced_live_lookup(chat_llm):
+async def test_default_location_is_context_for_optional_lookup(chat_llm):
     llm, calls = chat_llm
     llm.settings = replace(llm.settings, runtime_default_location="서울")
     store = Store(":memory:")
     try:
         await llm.answer(store, Scope(None, 20, 100), "사용자", "지금 날씨 어때?")
         payload = calls[-1]
-        assert payload["tool_choice"] == "required"
+        assert "tool_choice" not in payload
         assert "기본 지역: 서울" in payload["instructions"]
     finally:
         store.close()
 
 
 @pytest.mark.asyncio
-async def test_public_schedule_countdown_requires_live_lookup(chat_llm):
+async def test_public_schedule_countdown_offers_live_lookup(chat_llm):
     llm, calls = chat_llm
     store = Store(":memory:")
     try:
@@ -196,7 +196,7 @@ async def test_public_schedule_countdown_requires_live_lookup(chat_llm):
             store, Scope(None, 20, 100), "사용자", "이번 추석 연휴 시작까지 며칠 남았어?"
         )
         payload = calls[-1]
-        assert payload["tool_choice"] == "required"
+        assert "tool_choice" not in payload
         assert payload["tools"][0]["type"] == "web_search"
         assert "현재 정보" in payload["instructions"]
     finally:
@@ -217,57 +217,75 @@ async def test_ambiguous_current_fact_gets_optional_search_tool(chat_llm):
 
 
 @pytest.mark.asyncio
-async def test_self_identity_question_has_no_web_tool_overhead(chat_llm):
+async def test_self_identity_question_keeps_optional_web_tool(chat_llm):
     llm, calls = chat_llm
     store = Store(":memory:")
     try:
         await llm.answer(store, Scope(None, 20, 100), "사용자", "너 누구야?")
         payload = calls[-1]
-        assert "tools" not in payload
+        assert payload["tools"] == [{"type": "web_search", "search_context_size": "low"}]
         assert "tool_choice" not in payload
-        assert "[외부 확인]" not in payload["instructions"]
+        assert "[외부 확인]" in payload["instructions"]
         assert "세계관 사실 질문" not in payload["instructions"]
     finally:
         store.close()
 
 
 @pytest.mark.asyncio
-async def test_personal_memory_question_has_no_web_tool_overhead(chat_llm):
+async def test_personal_memory_question_keeps_optional_web_tool(chat_llm):
     llm, calls = chat_llm
     store = Store(":memory:")
     try:
         await llm.answer(store, Scope(None, 20, 100), "사용자", "내 생일 기억하고 있어?")
         payload = calls[-1]
-        assert "tools" not in payload
+        assert payload["tools"] == [{"type": "web_search", "search_context_size": "low"}]
         assert "tool_choice" not in payload
-        assert "[외부 확인]" not in payload["instructions"]
+        assert "[외부 확인]" in payload["instructions"]
         assert "세계관 사실 질문" not in payload["instructions"]
     finally:
         store.close()
 
 
 @pytest.mark.asyncio
-async def test_general_chat_has_no_web_search_prompt_or_tool(chat_llm):
+async def test_general_chat_allows_model_to_answer_without_search(chat_llm):
     llm, calls = chat_llm
     store = Store(":memory:")
     try:
         await llm.answer(store, Scope(None, 20, 100), "사용자", "오늘 좀 피곤하네")
         payload = calls[-1]
-        assert "tools" not in payload
+        assert payload["tools"] == [{"type": "web_search", "search_context_size": "low"}]
         assert "tool_choice" not in payload
-        assert "[외부 확인]" not in payload["instructions"]
+        assert "[외부 확인]" in payload["instructions"]
     finally:
         store.close()
 
 
 @pytest.mark.asyncio
-async def test_roleplay_now_question_does_not_trigger_search(chat_llm):
+@pytest.mark.parametrize("content", [
+    "리오야 오늘은 뭐하지", "리오야 오늘은뭐하지", "리오야 다음주는 뭐하지",
+    "오늘은 뭘 하지", "내일 뭐 할까?",
+])
+async def test_personal_activity_ideas_leave_search_to_model(chat_llm, content):
+    llm, calls = chat_llm
+    store = Store(":memory:")
+    try:
+        await llm.answer(store, Scope(None, 20, 100), "사용자", content)
+        payload = calls[-1]
+        assert payload["tools"] == [{"type": "web_search", "search_context_size": "low"}]
+        assert "tool_choice" not in payload
+        assert "[외부 확인]" in payload["instructions"]
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
+async def test_roleplay_now_question_offers_optional_search(chat_llm):
     llm, calls = chat_llm
     store = Store(":memory:")
     try:
         await llm.answer(store, Scope(None, 20, 100), "사용자", "지금 뭐해?")
         payload = calls[-1]
-        assert "tools" not in payload
+        assert payload["tools"] == [{"type": "web_search", "search_context_size": "low"}]
         assert "tool_choice" not in payload
     finally:
         store.close()

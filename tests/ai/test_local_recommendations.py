@@ -96,7 +96,7 @@ async def test_discord_local_followups_and_search_audit_are_scoped_to_one_speake
         await rio.send(message_id, followup)
         request, refs = request_reference(rio.model)
         assert request["input"][-1]["content"] == followup
-        assert request["tool_choice"] == "required"
+        assert request.get("tool_choice", "auto") == "auto"
         assert refs["local_recommendation_request"]["area"] == "증미역"
         assert "묵직한 메뉴" in refs["local_recommendation_request"]["query"]
         assert "홍대입구역" not in refs["local_recommendation_request"]["query"]
@@ -113,16 +113,16 @@ async def test_discord_local_followups_and_search_audit_are_scoped_to_one_speake
     await rio.send(7, "리스트로")
     request, refs = request_reference(rio.model)
     assert "local_recommendation_request" not in refs
-    assert all(tool["type"] == "function" for tool in request.get("tools", []))
+    assert any(tool["type"] == "web_search" for tool in request["tools"])
     await rio.send(8, "점심 뭐 먹지")
     request, refs = request_reference(rio.model)
     assert "local_recommendation_request" not in refs
-    assert all(tool["type"] == "function" for tool in request.get("tools", []))
+    assert any(tool["type"] == "web_search" for tool in request["tools"])
 
     events = [json.loads(line)
               for line in Path(rio.bot.settings.event_log_path).read_text().splitlines()]
     event = next(row for row in events if row.get("search_outcome") == "partial")
-    assert event["search_decision"] == "required" and event["verified_places"] == 1
+    assert event["search_decision"] == "auto" and event["verified_places"] == 1
     assert event["web_search_calls"] == 1
     assert SOURCE not in json.dumps(events)
 
@@ -190,16 +190,21 @@ async def test_local_search_does_not_guess_location_from_other_speakers_or_space
         "role": "user", "author_user_id": "200", "channel_id": "10", "message_id": "2",
         "context_kind": "speaker_thread", "direct_trigger": True, "content": QUERY,
     }
+    rio.model.return_value = response("어느 지역에서 찾고 있어?", search=False)
     reply = await rio.llm.answer(
         rio.store, rio.scope, "시험 사용자", "가게 이름도", channel_context=[foreign],
     )
     assert "어느 지역" in reply
-    rio.model.assert_not_awaited()
+    rio.model.assert_awaited_once()
+    request, refs = request_reference(rio.model)
+    assert refs["local_recommendation_request"]["area"] == ""
+    assert request.get("tool_choice", "auto") == "auto"
 
 
 async def test_area_answer_after_clarification_retains_menu_conditions(rio):
+    rio.model.return_value = response("어느 지역에서 찾고 있어?", search=False)
     assert "어느 지역" in await rio.send(1, "묵직한 메뉴 파는 곳 있어?")
-    rio.model.assert_not_awaited()
+    rio.model.assert_awaited_once()
     rio.model.return_value = response(SHOP, [citation(SHOP, SHOP)])
     for message_id, content in ((2, "증미역"), (3, "리스트로")):
         assert SOURCE in await rio.send(message_id, content)

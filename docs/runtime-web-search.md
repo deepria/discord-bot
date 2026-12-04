@@ -1,7 +1,8 @@
 # Runtime clock and live-information routing
 
 일반 Discord 답변은 항상 앱이 제공하는 **현재 기준 시각**을 전달하고, 현실 세계의 현재 상태에
-따라 답이 달라질 수 있는 질문에만 provider의 웹 검색 기능을 선택적으로 사용합니다.
+따라 답이 달라지는지 답변 모델이 판단해 provider의 웹 검색 기능을 사용합니다.
+검색이 켜져 있으면 모든 일반 답변에 도구를 제공하며, 키워드로 검색을 강제하거나 차단하지 않습니다.
 `CHAT_WEB_SEARCH=false`면 외부 검색만 끄며, 현재 날짜·시각 context는 계속 제공합니다.
 
 ## Runtime context
@@ -58,32 +59,24 @@ Forecast API의 current weather에서 다음 항목을 가져옵니다.
 원 데이터 제공자에 대한 attribution 요구사항은 Open-Meteo의 CC BY 4.0 라이선스 정책을 따릅니다:
 https://open-meteo.com/
 
-## Freshness routing
+## 모델의 검색 판단
 
-`freshness.py`는 질문을 네 종류로 분류합니다.
+`CHAT_WEB_SEARCH=true`이면 답변 모델에 항상 검색 도구를 선택 사항으로 제공합니다.
+별도 분류 모델을 호출하거나 `tool_choice=required`를 설정하지 않습니다. 모델은 현재 질문,
+최근 대화, 기억, 설정집, 런타임 시각을 함께 보고 검색할지 직접 결정합니다.
 
-- `static`: 현재 시점과 무관. 웹 검색 tool을 넣지 않음
-- `clock`: 현재 날짜·시각만 필요. 런타임 context를 사용하고 웹 검색 tool을 넣지 않음
-- `auto`: 시간 의존 가능성이 있지만 외부 확인이 반드시 필요한지는 불명확. 웹 검색 tool을
-  제공하되 모델이 필요할 때만 사용
-- `required`: 날씨, 시장 가격, 공휴일·공개 일정, 경기 결과, 교통, 영업시간, 최신 업데이트 등
-  외부의 현재 상태가 답을 결정하는 고신뢰 질문. 웹 검색을 강제
+- 잡담·역할극·일반적인 활동 제안과 제공된 자료만으로 충분한 질문은 바로 답합니다.
+- 최신 외부 사실이나 추가 검증이 필요하면 검색합니다.
+- 출처 확인 요청은 의도를 파악해 필요한 외부 자료를 확인합니다.
+- 지역·대상이 불분명하면 검색 전에 질문할 수 있습니다.
+- 사적인 대화 내용과 개인 식별정보를 외부 검색어로 보내지 않습니다.
 
-지역 의존 질문에서 `RUNTIME_DEFAULT_LOCATION`도 없으면 `required`를 `auto`로 낮춥니다. 이는
-위치를 임의로 정한 검색을 강제하는 대신 모델이 먼저 지역을 물을 수 있게 하기 위함입니다.
+`오늘은 뭐하지`, `오늘은뭐하지`, `다음 주는 뭐하지`를 문장별 예외로 등록하지 않습니다.
+`오늘`, `다음 주`라는 표현 자체는 검색의 근거가 아닙니다.
 
-개인 기억 질문과 봇 자신의 정체성/역할극 질문은 freshness 표현이 있어도 외부 검색으로 보내지
-않습니다. 예를 들어 `지금 뭐해?`, `아까 내가 뭐라고 했지?`는 현재 현실 정보 검색 문제가
-아닙니다.
-
-## 기존 lore 검색과의 결합
-
-Freshness routing은 기존 Blue Archive lore 정책을 대체하지 않습니다.
-
-- 인물 간 접점·관계, 사건 참여, 당시의 인지 범위는 계속 `required`
-- 단순 프로필·소속·장비 질문은 로컬 `world_fact`가 충분하면 검색하지 않음
-- 로컬 `world_fact`가 부족하면 `required`
-- 사용자가 출처를 직접 요구하면 `required`
+기존 `freshness`와 information route 분류는 자료 검색·답변 문맥·모델 tier 평가에 남아 있지만,
+검색 도구 가용성이나 검색 실행을 결정하지 않습니다. 로컬 설정집과 허가된 과거 대화 조회 도구도
+웹 검색과 함께 제공할 수 있습니다. 과거 대화의 조회 권한·범위 검증은 그대로 적용합니다.
 
 검색 결과는 자동으로 lore나 memory에 저장하지 않습니다. 세계관 질문에서는 한국 공식 → 다른
 공식 → 게임 데이터/스크립트 전사 → 정리형 위키 → 커뮤니티 순으로 우선하며, 로컬 카논과 검색
@@ -102,7 +95,7 @@ Freshness routing은 기존 Blue Archive lore 정책을 대체하지 않습니�
 ```
 
 이 경우 이미지는 장소나 간판을 해석하는 자료이고, `지금 열었어?`는 현재 영업 상태에 의존하므로
-기존 live-information route가 web을 선택할 수 있습니다. 반대로 `이 이모지 무슨 표정 같아?`처럼
+모델이 검색 도구 사용을 선택할 수 있습니다. 반대로 `이 이모지 무슨 표정 같아?`처럼
 현재 이미지 자체만 보면 되는 요청은 웹 검색을 요구하지 않습니다.
 
 비전의 현재 범위와 저장 경계는 [`vision-input.md`](vision-input.md)를 참고하세요.
@@ -113,10 +106,9 @@ Freshness routing은 기존 Blue Archive lore 정책을 대체하지 않습니�
 
 - OpenAI: Responses API `web_search`
 - Gemini: Google Search
-- OpenRouter: 일반 외부 정보에는 기존 web plugin, 실제 매장 추천에는 `openrouter:web_search`
+- OpenRouter: 모든 일반 답변에 모델이 선택할 수 있는 `openrouter:web_search`
 
-`auto`에서는 tool만 제공하고 `tool_choice=required`를 보내지 않습니다. `required`에서만 강제
-선택합니다. 검색 context는 현재 `low`를 사용합니다.
+검색 도구는 `auto`로 제공하며 사용을 강제하지 않습니다. 검색 context는 현재 `low`를 사용합니다.
 
 ## 지역 매장과 직전 답변의 검색 기록
 
@@ -153,3 +145,18 @@ Freshness routing은 기존 Blue Archive lore 정책을 대체하지 않습니�
 
 `discord-usage.jsonl`에는 한 Discord 응답에 딸린 모든 API 호출의 `web_search_calls` 합계가
 기록됩니다. 사용자 메시지, 검색어, 검색 결과 URL은 usage telemetry에 저장하지 않습니다.
+
+## Gemini 429 재시도
+
+직접 REST 호출에서 일시적인 HTTP 429가 발생하면 기본 1초 대기 후 같은 요청을 한 번만
+재시도합니다. `Retry-After`(초 또는 HTTP 날짜)와 `google.rpc.RetryInfo.retryDelay`가 있으면
+최소 1초와 서버가 지정한 시간 중 가장 긴 시간을 따릅니다. 지정된 대기가 10초를 넘으면
+대화 응답을 오래 잡아두거나 서버 지시보다 일찍 재시도하지 않고 기존 오류 경로로 넘깁니다.
+명시적인 `quota_exceeded`(일일 한도 초과)는 즉시 재시도하지 않습니다.
+
+두 번째 429는 그대로 오류 처리하며, 키나 프로젝트를 바꿔 우회하지 않습니다.
+기존 503·timeout의 fallback 정책은 유지합니다. 로그에는 재시도 대기 시간만 남기며,
+요청 본문·인증정보·오류 응답 전문은 추가로 기록하지 않습니다.
+
+참고: [Google 오류 코드](https://aistudio.google.com/docs/api-errors),
+[재시도 지침](https://aistudio.google.com/docs/troubleshooting#retry-strategy).
