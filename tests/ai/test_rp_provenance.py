@@ -28,13 +28,13 @@ def test_natural_lookup_instruction_is_in_character():
     assert "원래 알기 어려운" in text
 
 
-def test_source_request_forces_web_search_when_enabled():
+def test_source_request_offers_model_selected_search():
     llm = object.__new__(InformationPipeline)
     llm.settings = SimpleNamespace(chat_web_search=True)
-    assert llm._web_search_mode("그거 출처 어디야?", []) == "required"
+    assert llm._web_search_mode("그거 출처 어디야?", []) == "auto"
 
 
-def test_personal_context_does_not_offer_external_search():
+def test_personal_context_does_not_force_external_search():
     llm = object.__new__(InformationPipeline)
     llm.settings = SimpleNamespace(chat_web_search=True)
-    assert llm._web_search_mode("내 생일 기억하고 있어?", []) == "none"
+    assert llm._web_search_mode("내 생일 기억하고 있어?", []) == "auto"

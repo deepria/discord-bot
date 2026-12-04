@@ -19,13 +19,13 @@ def _world_reference():
     }]
 
 
-def test_in_world_present_incident_does_not_offer_live_search():
+def test_in_world_present_incident_does_not_gate_search():
     llm = _llm()
     content = "지금 게헨나에 사고가 터졌니"
 
     freshness = classify_freshness(content)
     assert freshness == FreshnessMode.AUTO
-    assert llm._web_search_mode(content, _world_reference(), freshness) == "none"
+    assert llm._web_search_mode(content, _world_reference(), freshness) == "auto"
 
 
 def test_real_world_present_incident_keeps_optional_live_search():

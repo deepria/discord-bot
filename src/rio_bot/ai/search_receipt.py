@@ -48,6 +48,12 @@ def search_audit_reply(outcome: str | None) -> str:
 def search_execution(response, *, requested: bool, provider: str) -> SearchOutcome:
     if _field(response, "status") != "completed":
         return SearchOutcome.FAILED
+    previous = [
+        search_execution(item, requested=requested, provider=provider)
+        for item in _field(response, "_rio_tool_search_responses", ())
+    ]
+    if SearchOutcome.RAN in previous:
+        return SearchOutcome.RAN
     calls = [
         item for item in _field(response, "output", []) or []
         if _field(item, "type") == "web_search_call"
@@ -59,6 +65,8 @@ def search_execution(response, *, requested: bool, provider: str) -> SearchOutco
     ):
         return SearchOutcome.RAN
     if any(_field(item, "status") in {"failed", "incomplete", "in_progress"} for item in calls):
+        return SearchOutcome.FAILED
+    if SearchOutcome.FAILED in previous:
         return SearchOutcome.FAILED
     reported = reported_web_searches(response)
     if reported is not None:

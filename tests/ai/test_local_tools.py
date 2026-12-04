@@ -8,7 +8,30 @@ from openai import AsyncOpenAI
 
 from rio_bot.ai.local_tools import LocalTool, LocalToolAccessChanged, request_with_local_tools
 from rio_bot.ai.providers import _GeminiResponses, _OpenRouterResponses
+from rio_bot.ai.search_receipt import SearchOutcome, search_execution
 from rio_bot.ai.usage import UsageLogger
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["openai", "gemini", "openrouter"])
+async def test_web_search_remains_available_alongside_history_and_after_local_tool(provider):
+    tool = fake_tool()
+    web = {"type": "web_search", "search_context_size": "low"}
+    if provider == "openrouter":
+        web = {"type": "openrouter:web_search", "parameters": {"max_uses": 2, "max_results": 5}}
+    search = {"type": "web_search_call", "status": "completed"}
+    first = NS(status="completed", output=[search, {
+        "type": "function_call", "call_id": "lookup", "name": "get_chat_history", "arguments": "{}",
+    }])
+    final = NS(status="completed", output=[], output_text="done")
+    send = AsyncMock(side_effect=[first, final])
+    result = await request_with_local_tools(send, {"input": [], "tools": [web]}, (tool,))
+    assert result is final
+    assert send.await_args_list[0].kwargs["tools"] == [web, tool.schema]
+    assert send.await_args_list[1].kwargs["tools"] == [web, tool.schema]
+    assert all(call.kwargs["tool_choice"] == "auto" for call in send.await_args_list)
+    assert search_execution(result, requested=True, provider=provider) == SearchOutcome.RAN
+    tool.run.assert_awaited_once_with({})
 
 
 def fake_tool():
@@ -64,7 +87,8 @@ async def test_access_change_discards_tool_output_before_provider_egress():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("provider", ["openai", "openrouter", "gemini"])
-async def test_provider_round_trip_uses_stateless_function_results(provider):
+@pytest.mark.parametrize("with_search", [False, True])
+async def test_provider_round_trip_uses_stateless_function_results(provider, with_search):
     requests = []
     gemini_steps = [
         {"type": "thought", "signature": "signed"},
@@ -102,10 +126,17 @@ async def test_provider_round_trip_uses_stateless_function_results(provider):
 
         request = {"model": "test", "input": [{"role": "user", "content": "What did we decide?"}],
                    "store": False}
+        if with_search:
+            request["tools"] = [{"type": "openrouter:web_search"} if provider == "openrouter"
+                                else {"type": "web_search", "search_context_size": "low"}]
         response = await request_with_local_tools(send, request, (fake_tool(),))
     assert response.output_text == "done"
     assert len(requests) == 2 and not any(row["store"] for row in requests)
-    assert requests[0]["tools"][0]["name"] == "get_chat_history"
+    assert any(tool.get("name") == "get_chat_history" for tool in requests[0]["tools"])
+    if with_search:
+        expected = {"openai": "web_search", "gemini": "google_search",
+                    "openrouter": "openrouter:web_search"}[provider]
+        assert all(any(tool["type"] == expected for tool in call["tools"]) for call in requests)
     continuation = requests[1]["input"]
     if provider == "gemini":
         assert continuation[1:3] == gemini_steps

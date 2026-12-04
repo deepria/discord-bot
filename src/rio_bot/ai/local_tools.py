@@ -63,18 +63,21 @@ async def request_with_local_tools(send, request, tools: tuple[LocalTool, ...]):
         return await send(**request)
 
     registry = {tool.schema["name"]: tool for tool in tools}
-    schemas = [tool.schema for tool in tools]
+    schemas = [*(request.get("tools") or ()), *(tool.schema for tool in tools)]
     tool_request = {**request, "tools": schemas, "tool_choice": "auto",
                     "parallel_tool_calls": False}
     transcript = list(request["input"])
     remaining = MAX_CALLS
     used = {}
+    previous_responses = []
     response = await send(**tool_request)
 
     for round_number in range(MAX_TOOL_ROUNDS):
         calls = function_calls(response)
         if not calls:
+            response._rio_tool_search_responses = tuple(previous_responses)
             return response
+        previous_responses.append(response)
         call_ids = [_field(call, "call_id") or _field(call, "id") for call in calls]
         if len(calls) > MAX_CALLS or not all(isinstance(key, str) and key for key in call_ids):
             raise ValueError("Invalid model tool calls")
@@ -106,6 +109,7 @@ async def request_with_local_tools(send, request, tools: tuple[LocalTool, ...]):
         if finalize:
             if function_calls(response):
                 raise ValueError("Model returned a tool call without registered tools")
+            response._rio_tool_search_responses = tuple(previous_responses)
             return response
 
     raise AssertionError("Tool loop did not finalize")

@@ -1,7 +1,5 @@
 """Classify information needs, retrieve lore, and decide evidence/search routing."""
 
-import re
-
 from .ambient_weather import CURRENT_AMBIENT_WEATHER, AmbientWeatherCache
 from .contextual_routing import is_local_followup, local_area_answer
 from .freshness import FreshnessMode, is_live_domain, is_local_recommendation, local_area
@@ -19,19 +17,6 @@ from .rp_output_policy import ProvenanceMode, provenance_mode
 from .search_receipt import SearchOutcome, is_search_audit, search_audit_reply
 from .self_profile_lore import fallback_references
 
-_IN_WORLD_PRESENT_STATE_QUERY = re.compile(
-    r"(?:지금|현재|오늘|요즘).*(?:무슨\s*일|사고|소동|난리|사건|전투|공격|습격|폭발|"
-    r"불(?:이|났|나)|터졌|발생|일어났|문제\s*(?:생|있)|상황|괜찮|평온|시끄럽|조용)|"
-    r"(?:무슨\s*일|사고|소동|난리|사건|전투|공격|습격|폭발|불(?:이|났|나)|터졌|발생|"
-    r"일어났|문제\s*(?:생|있)|상황|괜찮|평온|시끄럽|조용).*(?:지금|현재|오늘|요즘)",
-    re.IGNORECASE,
-)
-_EXTERNAL_PRESENT_STATE_MARKER = re.compile(
-    r"(?:공식|뉴스|기사|방송|SNS|트위터|X\b|유튜브|굿즈|상품|판매|출시|업데이트|패치|"
-    r"서버|한섭|한국\s*서버|일섭|재고|예약)",
-    re.IGNORECASE,
-)
-
 
 class InformationPipeline(RequestAssembler):
     """Resolve information/evidence decisions before final request assembly."""
@@ -48,20 +33,6 @@ class InformationPipeline(RequestAssembler):
     def _looks_like_world_fact_question(cls, content: str) -> bool:
         return looks_like_world_fact_question(content)
 
-    @staticmethod
-    def _looks_like_in_world_present_state(
-        content: str,
-        references: list[dict],
-        freshness: FreshnessMode,
-    ) -> bool:
-        if freshness != FreshnessMode.AUTO:
-            return False
-        if _EXTERNAL_PRESENT_STATE_MARKER.search(content):
-            return False
-        if not _IN_WORLD_PRESENT_STATE_QUERY.search(content):
-            return False
-        return any(row.get("kind") == "world_fact" for row in references)
-
     def lore_references(self, content: str) -> list[dict]:
         request = classify_information_request(content)
         references = super().lore_references(request.lore_query)
@@ -75,24 +46,12 @@ class InformationPipeline(RequestAssembler):
         ] + references
 
     def _web_search_mode(self, content, references, freshness=None) -> str:
-        request = classify_information_request(content, freshness=freshness)
-        if self._looks_like_in_world_present_state(content, references, request.freshness):
-            return "none"
-        mode = search_mode(
-            request,
+        return search_mode(
+            None,
             references,
             enabled=self.settings.chat_web_search,
             default_location=getattr(self.settings, "runtime_default_location", ""),
         )
-        if request.relation_or_event and mode == "none":
-            trusted = any(
-                str(row.get("reference", "")).startswith(("canon.", "runtime_lore."))
-                for row in references
-                if row.get("kind") == "world_fact"
-            )
-            if not trusted:
-                return "required" if self.settings.chat_web_search else "none"
-        return mode
 
     def build_information_plan(self, routing: RoutingPlan) -> InformationPlan:
         """Resolve retrieval/search decisions once, before request assembly begins."""
@@ -112,7 +71,7 @@ class InformationPipeline(RequestAssembler):
                 references=(),
                 freshness=FreshnessMode.REQUIRED,
                 fact_question=False,
-                search_mode="required" if area and self.settings.chat_web_search else "none",
+                search_mode="auto" if self.settings.chat_web_search else "none",
                 provenance=ProvenanceMode.EXPLICIT_SOURCE,
                 local_recommendation=True,
                 local_area=area,
@@ -133,7 +92,7 @@ class InformationPipeline(RequestAssembler):
             freshness=freshness,
             fact_question=fact_question,
             search_mode=web_mode,
-            provenance=provenance_mode(query, web_search=web_mode == "required"),
+            provenance=provenance_mode(query, web_search=web_mode != "none"),
         )
 
     async def answer(
