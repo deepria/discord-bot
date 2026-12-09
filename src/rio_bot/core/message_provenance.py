@@ -8,21 +8,22 @@ _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 
 # Accept complete, directly observable descriptions. Matching only the final verb would
 # also accept private clauses such as "계좌를 조사하기로 다짐하며 웃었다".
-_SCENE_SENTENCES = re.compile(r"(?<=[.!?。！？])\s+|\n")
+_QUOTED_SPEECH = r'(?:"[^"“”\n]+"|“[^"“”\n]+”)'
+_SCENE_BOUNDARIES = re.compile(rf"{_QUOTED_SPEECH}|(?P<boundary>(?<=[.!?。！？])\s+|\n)")
 _EMBEDDED_TEXT = re.compile(r"""["'“”‘’「」『』`()[\]<>]""")
 _ACTOR = r"(?:[가-힣A-Za-z][가-힣A-Za-z0-9_-]{0,23}(?:은|는|이|가)\s+)?"
 _MANNER = (
     r"(?:(?:조용히|작게|크게|살짝|가볍게|천천히|빠르게|갑자기|활짝|희미하게|"
-    r"빙긋|피식|싱긋|씩|말없이|가만히|잠시|한숨을 쉬며)\s+)*"
+    r"빙긋|피식|싱긋|씩|말없이|가만히|잠시|그윽하게|한숨을 쉬며)\s+)*"
 )
 _GESTURE = (
     r"(?:고개|머리|손|손가락|팔|어깨|눈|눈썹|눈살|미간|이마|얼굴|입|입술|입꼬리|주먹|"
     r"발|발걸음|몸|시선|안경|문|창문|커튼|책|컵|잔|휴대폰|폰|가방|서류|의자|우산|"
-    r"책상|한숨|눈물|미소)(?:을|를)\s+"
+    r"책상|상자|한숨|눈물|미소)(?:을|를)\s+"
 )
 _DIRECTION = (
-    r"(?:(?:앞|뒤|옆|밖|안|창밖|바닥|천장|문|문밖|복도|출입구|리오|선생)"
-    r"(?:\s+쪽(?:으로|에)|으로|로|을|를|에)?\s+)?"
+    r"(?:앞|뒤|옆|밖|안|창밖|바닥|천장|문|문밖|복도|출입구|리오|선생)"
+    r"(?:\s+쪽(?:으로|에)|으로|로|을|를|에)?\s+"
 )
 _LOOK = r"(?:바라보며|내려다보며|올려다보며)\s+"
 _VISIBLE_ACTION = (
@@ -35,7 +36,7 @@ _VISIBLE_ACTION = (
     r"감았다|떴다|올렸다|내렸다|폈다|접었다|돌렸다|숙였다|기울였다|가리켰다|"
     r"쥐었다|들었다|들어 올렸다|들어 올린다|놓았다|내밀었다|꺼냈다|펼쳤다|"
     r"열(?:었다|렸다|린다)|연다|닫(?:았다|는다|혔다|힌다)|"
-    r"바라(?:봤다|본다)|내려다(?:봤다|본다)|올려다(?:봤다|본다)|"
+    r"바라(?:봤다|본다)|내려다(?:봤다|본다)|올려다(?:봤다|본다)|쳐다(?:봤다|본다)|"
     r"돌아(?:봤다|본다|섰다|선다)|본다|보았다|"
     r"쉬(?:었다|고 있다)|쉰다|"
     r"걷는다|걸(?:었다|어간다|어갔다|어온다|어왔다)|"
@@ -45,9 +46,25 @@ _VISIBLE_ACTION = (
     r"들(?:렸다|린다)|울려 퍼(?:졌다|진다)|깜박(?:였다|인다)"
 )
 _OBSERVABLE = re.compile(
-    rf"{_ACTOR}{_MANNER}{_DIRECTION}(?:{_LOOK}{_MANNER})?(?:{_GESTURE}{_MANNER})?"
-    rf"(?:{_VISIBLE_ACTION})[.!?。！？…]*"
+    rf"(?:{_ACTOR}{_MANNER}(?:{_DIRECTION}{_MANNER})?"
+    rf"(?:{_LOOK}{_MANNER})?(?:{_GESTURE}{_MANNER})?(?:{_VISIBLE_ACTION})"
+    r"|(?:당연하게도\s+)?아무\s*일도\s+일어나지\s*않(?:았다|는다))"
+    r"[.!?。！？…]*"
 )
+_AUDIBLE_SPEECH = re.compile(
+    rf"{_ACTOR}{_MANNER}"
+    rf"(?:(?:[가-힣A-Za-z0-9_-]{{1,24}}의\s+)?{_GESTURE}들어\s*올리(?:며|더니)\s+)?"
+    rf"{_QUOTED_SPEECH}\s*(?:이?라고\s*)?(?:외쳤다|외친다|말했다|말한다)[.!?。！？…]*"
+)
+
+
+def _scene_sentences(text: str):
+    start = 0
+    for match in _SCENE_BOUNDARIES.finditer(text):
+        if match.group("boundary") is not None:
+            yield text[start:match.start()].strip()
+            start = match.end()
+    yield text[start:].strip()
 
 
 def message_segments(content: str) -> list[dict[str, str]]:
@@ -101,12 +118,13 @@ def observable_message_segments(segments: list[dict[str, str]]) -> list[dict[str
         if segment["kind"] == "dialogue":
             result.append(segment)
             continue
-        # Embedded text can contain sentence boundaries inside another speaker's thoughts.
-        if _EMBEDDED_TEXT.search(segment["content"]):
+        # Only balanced speech quotes can be isolated safely from surrounding sentences.
+        text = segment["content"]
+        if _EMBEDDED_TEXT.search(re.sub(_QUOTED_SPEECH, "", text)):
             continue
         observable = [
-            clause for part in _SCENE_SENTENCES.split(segment["content"])
-            if _OBSERVABLE.fullmatch(clause := part.strip())
+            sentence for sentence in _scene_sentences(text)
+            if _OBSERVABLE.fullmatch(sentence) or _AUDIBLE_SPEECH.fullmatch(sentence)
         ]
         if observable:
             result.append({"kind": "narration", "content": "\n".join(observable)})

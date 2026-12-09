@@ -436,9 +436,8 @@ class RioClient(discord.Client):
         if (guild_id is not None and self.settings.allowed_guild_ids
                 and guild_id not in self.settings.allowed_guild_ids):
             return
-        text = self.message_trigger(message)
-        if text is not None:
-            text = observable_discord_text(text)
+        triggered_text = self.message_trigger(message)
+        text = observable_discord_text(triggered_text) if triggered_text is not None else None
         authored_text, _ = split_inline_quotes(text) if text is not None else ("", "")
         if self.pending_count >= 100:
             return
@@ -538,10 +537,13 @@ class RioClient(discord.Client):
                                   if now - v < self.settings.cooldown}
                 if key in self.cooldowns:
                     return
-                self.cooldowns[key] = now
                 has_explicit_context = bool(
                     CURRENT_FORWARD_CONTEXT.get() or CURRENT_AUDIO_CONTEXT.get()
                 )
+                # A filtered scene can look empty even though there was more than a bare call.
+                if triggered_text and not text and not has_explicit_context:
+                    return
+                self.cooldowns[key] = now
                 if not text and not has_explicit_context:
                     await self.send_text(
                         message.channel,

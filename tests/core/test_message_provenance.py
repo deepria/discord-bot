@@ -47,6 +47,13 @@ def test_mixed_private_clause_and_nested_quote_are_excluded():
     ) == "> 선생은 손을 흔들었다."
 
 
+def test_sentence_boundaries_inside_quotes_do_not_expose_private_thoughts():
+    thought = '선생은 "비밀이다. 문을 열었다."라고 생각했다.'
+    shout = '선생은 “거기! 문을 열어!”라고 외쳤다.'
+    assert observable_discord_text(f">>> {thought} {shout}") == f"> {shout}"
+    assert observable_discord_text(f'>>> 선생은 "비밀이다. 문을 열었다.\n{shout}') == ""
+
+
 def test_segments_preserve_dialogue_and_scene_order_and_code():
     from rio_bot.core.message_provenance import message_segments
 

@@ -3,10 +3,12 @@ import json
 import httpx
 import pytest
 from openai import AsyncOpenAI
-from rio_bot.chat_llm import LLM
-from rio_bot.config import Settings
-from rio_bot.routing import Scope
-from rio_bot.store import Store
+
+from rio_bot.ai.chat_llm import LLM
+from rio_bot.core.config import Settings
+from rio_bot.core.message_provenance import message_segments
+from rio_bot.core.routing import Scope
+from rio_bot.core.store import Store
 
 
 def _response():
@@ -98,10 +100,46 @@ async def test_relationship_uses_current_author_id_not_name_or_guild_permissions
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("narration", [
+    "> 선생은 조용히 웃었다.\n> 선생은 손을 흔들었다.",
+    ">>> 선생은 조용히 웃었다.\n선생은 손을 흔들었다.",
+])
+async def test_narration_only_request_asks_rio_to_continue_the_scene(narration):
+    calls = []
+
+    def handler(request):
+        calls.append(json.loads(request.content))
+        return httpx.Response(200, json=_response())
+
+    client = AsyncOpenAI(
+        api_key="test-not-a-real-key",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    llm = LLM(Settings("test", "test"), client=client)
+    store = Store(":memory:")
+    try:
+        await llm.answer(
+            store, Scope(1, 10, 100), "사용자", "", message_segments=message_segments(narration),
+        )
+        payload = calls[-1]
+        reference = json.loads(payload["input"][0]["content"].split("\n", 1)[1])
+        current = reference["current_user_message"]
+        assert current["content"] == ""
+        assert current["message_segments"] == [
+            {"kind": "narration", "content": "선생은 조용히 웃었다.\n선생은 손을 흔들었다."},
+        ]
+        action = payload["input"][-1]["content"]
+        assert "장면을 자연스럽게 이어가세요" in action
+        assert "한마디로 끝내지 말고" in action
+        assert "리오는 대사로만 답하세요" in payload["instructions"]
+    finally:
+        await llm.close()
+        store.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("marker", [">", ">>>"])
 async def test_private_account_thought_is_absent_from_current_and_recent_model_input(marker):
-    from rio_bot.core.message_provenance import message_segments
-
     calls = []
 
     def handler(request):
