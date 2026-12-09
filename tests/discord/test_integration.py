@@ -255,6 +255,30 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.history(Scope(1, 10, 100)), [])
         self.channel.send.assert_awaited()
 
+    async def test_observable_scenes_in_auto_reply_channel_reach_the_model(self):
+        self.bot.settings = Settings("test", "test", cooldown=0, always_reply_channel_ids=(10,))
+        look_with_two_adverbs = "선생은 리오를 갑자기 그윽하게 쳐다본다"
+        look = "선생은 리오를 그윽하게 쳐다본다"
+        exclamation = (
+            '선생은 시딤의 상자를 들어올리더니 "차원도약" 이라고 외쳤다.\n'
+            '당연하게도 아무일도 일어나지않았다.'
+        )
+        scenes = [(f"> {look_with_two_adverbs}", look_with_two_adverbs),
+                  (f"> {look}", look), (f">>> {exclamation}", exclamation)]
+        for message_id, (text, scene) in enumerate(scenes, start=1):
+            with self.subTest(text=text):
+                self.llm.answer.reset_mock()
+                self.channel.send.reset_mock()
+                await self.bot.on_message(self.message(text, id=message_id))
+                self.llm.answer.assert_awaited_once()
+                args, kwargs = self.llm.answer.call_args
+                self.assertEqual(args[3], "")
+                self.assertEqual(kwargs["message_segments"], [
+                    {"kind": "narration", "content": scene},
+                ])
+                self.channel.send.assert_awaited_once()
+        self.assertEqual(self.store.history(Scope(1, 10, 100)), [])
+
     async def test_private_narration_is_removed_before_answer_and_next_turn(self):
         thought = "선생은 샬레의 권한으로 리오 명의 계좌를 까봐야겠다고 다짐한다."
         farewell = "난 할일이 있어서 오늘은 좀 일찍 가볼게"
@@ -274,6 +298,15 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
     async def test_passive_narration_does_not_trigger_a_response(self):
         await self.bot.on_message(self.message("> 선생은 조용히 웃었다."))
         self.llm.answer.assert_not_awaited()
+
+    async def test_filtered_narration_does_not_send_a_bare_call_reply(self):
+        for marker in (">", ">>>"):
+            await self.bot.on_message(self.message(f"리오야 {marker} 선생은 떠나기로 다짐했다."))
+        self.llm.answer.assert_not_awaited()
+        self.channel.send.assert_not_awaited()
+
+        await self.bot.on_message(self.message("리오야", id=2))
+        self.channel.send.assert_awaited_once()
 
     async def test_user_mentions_can_be_disabled_without_allowing_mass_mentions(self):
         self.bot.safe_allowed_mentions = self.bot.safe_allowed_mentions.__class__(
