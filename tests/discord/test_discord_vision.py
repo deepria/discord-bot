@@ -1,6 +1,7 @@
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, MagicMock
 
+import discord
 import pytest
 from rio_bot.config import Settings
 from rio_bot.store import Store
@@ -157,7 +158,8 @@ async def test_lottie_sticker_is_not_sent_as_image():
 
 
 @pytest.mark.asyncio
-async def test_image_only_trigger_reaches_llm_with_ephemeral_visual_context():
+@pytest.mark.parametrize("with_history", [False, True], ids=["image-only-dm", "guild-reply"])
+async def test_only_current_visuals_reach_llm(with_history):
     observed = []
 
     async def answer(*args, **kwargs):
@@ -202,13 +204,34 @@ async def test_image_only_trigger_reaches_llm_with_ephemeral_visual_context():
         stickers=[],
     )
 
+    if with_history:
+        guild = NS(id=1, emojis=[], me=NS(), default_role=NS())
+        message.guild = guild
+        message.content = "리오야 이 사진 봐"
+        message.type = discord.MessageType.reply
+        old_images = []
+        old_messages = []
+        for old_id, filename in [(2, "reply.png"), (3, "recent.png")]:
+            image = NS(
+                size=len(PNG), content_type="image/png", filename=filename,
+                read=AsyncMock(return_value=PNG),
+            )
+            old_images.append(image)
+            old_messages.append(NS(**(vars(message) | {"id": old_id, "attachments": [image]})))
+        message.reference = NS(resolved=old_messages[0], channel_id=channel.id)
+        channel.history.side_effect = FakeHistoryChannel(old_messages[1:]).history
+
     try:
         await bot.on_message(message)
         llm.answer.assert_awaited_once()
         assert len(observed) == 1
         assert observed[0].source == "attachment"
         assert observed[0].name == "photo.png"
-        assert message.content == "리오야"
+        if with_history:
+            for image in old_images:
+                image.read.assert_not_awaited()
+        else:
+            assert message.content == "리오야"
     finally:
         await bot.close()
 

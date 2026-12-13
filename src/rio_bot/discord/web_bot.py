@@ -420,23 +420,7 @@ class RioClient(BaseRioClient):
                     direct_only=direct_only,
                     call_prefixes=self.settings.call_prefixes,
                 )
-                visuals = await collect_visual_inputs(
-                    message,
-                    limits=self.vision_limits,
-                    include_reply=True,
-                    include_recent=scope.guild_id is not None and bool(text),
-                    allowed_reply_author_id=scope.user_id,
-                    allowed_context_author_id=scope.user_id,
-                    recent_filter=lambda old: (
-                        getattr(getattr(old, "author", None), "id", None) == self.user.id
-                        or trigger_text(
-                            old,
-                            self.user.id,
-                            self.settings.dm_always_reply,
-                            self.settings.call_prefixes,
-                        ) is not None
-                    ),
-                )
+                visuals = await collect_visual_inputs(message, limits=self.vision_limits)
             except Exception as exc:  # noqa: BLE001 - request-scoped context must fail open.
                 log.warning("Request context collection skipped (%s)", type(exc).__name__)
         public_request = (
