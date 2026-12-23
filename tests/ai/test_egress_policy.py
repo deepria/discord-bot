@@ -8,6 +8,8 @@ def test_strict_policy_keeps_only_direct_bot_interaction_context():
             {"role": "user", "user_id": "200", "content": "ordinary chatter"},
             {"role": "user", "user_id": "200", "content": "direct call", "direct_trigger": True},
             {"role": "assistant", "content": "rio answer"},
+            {"role": "bot", "content": "other bot"},
+            {"role": "bot", "content": "reply target", "context_kind": "replied_message"},
             {
                 "role": "user",
                 "user_id": "100",
@@ -33,6 +35,8 @@ def test_strict_policy_keeps_only_direct_bot_interaction_context():
     assert [row["content"] for row in filtered["channel_recent_messages"]] == [
         "direct call",
         "rio answer",
+        "other bot",
+        "reply target",
         "explicit own reply",
     ]
     assert filtered["public_server_context"] == [

@@ -30,7 +30,7 @@ def allow_channel_row(row: dict, current_user_id: int | str, policy: str) -> boo
 
     Strict mode is fail-closed. User rows need direct-call provenance, except for the
     current caller's own message that they explicitly selected as the current reply target.
-    Assistant rows are part of the shared bot conversation in this channel.
+    Rio and other automated speakers can provide context for this channel.
     """
     if normalize_policy(policy) == FULL:
         return True
@@ -43,7 +43,7 @@ def allow_channel_row(row: dict, current_user_id: int | str, policy: str) -> boo
         return role == "user" and row.get("direct_trigger") is True
     if kind == "prior_reply_source":
         return False
-    if role == "assistant":
+    if role in {"assistant", "bot"}:
         return True
     if role != "user":
         return False

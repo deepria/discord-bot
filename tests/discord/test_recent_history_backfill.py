@@ -95,8 +95,10 @@ class HistoryBackfillTests(unittest.IsolatedAsyncioTestCase):
         await self.bot.hydrate_recent_history(current, scope)
 
         rows = self.bot.recent.context(scope, current.id)
-        self.assertEqual([row["content"] for row in rows], ["최근 일반 대화", "이전 리오 답변"])
-        self.assertEqual([row["role"] for row in rows], ["user", "assistant"])
+        self.assertEqual(
+            [row["content"] for row in rows], ["최근 일반 대화", "다른 봇", "이전 리오 답변"],
+        )
+        self.assertEqual([row["role"] for row in rows], ["user", "bot", "assistant"])
         self.assertFalse(self.bot.recent.needs_hydration(scope))
         self.assertEqual(channel.kwargs["before"], current)
         self.assertEqual(channel.kwargs["limit"], self.bot.recent.limit)
