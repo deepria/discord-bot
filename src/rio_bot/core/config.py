@@ -10,13 +10,14 @@ GEMINI_THINKING_LEVELS = frozenset({"minimal", "low", "medium", "high"})
 EXTERNAL_CONTEXT_POLICIES = frozenset({"full", "bot_interactions_only"})
 MODEL_ROUTING_MODES = frozenset({"fixed", "adaptive"})
 SEMANTIC_ROUTING_MODES = frozenset({"off", "shadow", "active"})
+DEFAULT_OTHER_BOT_CALL_PREFIXES = ("히나야", "케이야")
 
 
-def parse_call_prefixes(value: str) -> tuple[str, ...]:
+def parse_call_prefixes(value: str, *, variable: str = "CALL_PREFIXES") -> tuple[str, ...]:
     """Parse a comma-separated, ordered set of message prefixes."""
     prefixes = tuple(dict.fromkeys(part.strip() for part in value.split(",") if part.strip()))
     if not prefixes or len(prefixes) > 20:
-        raise ValueError("CALL_PREFIXES는 쉼표로 구분한 1~20개의 접두어여야 합니다.")
+        raise ValueError(f"{variable}는 쉼표로 구분한 1~20개의 접두어여야 합니다.")
     if any(len(prefix) > 32 or any(char in prefix for char in "\r\n\0")
            for prefix in prefixes):
         raise ValueError("각 호출 접두어는 줄바꿈 없이 1~32자여야 합니다.")
@@ -124,6 +125,7 @@ class Settings:
     shutdown_grace_seconds: float = 50.0
     always_reply_channel_ids: tuple[int, ...] = ()
     lore_tool_enabled: bool = False
+    other_bot_call_prefixes: tuple[str, ...] = DEFAULT_OTHER_BOT_CALL_PREFIXES
 
     def api_key_for(self, provider: str) -> str:
         provider = _provider(provider, "provider")
@@ -313,6 +315,10 @@ class Settings:
             runtime_lore_path=os.getenv("RUNTIME_LORE_PATH", "data/runtime_lore.json"),
             context_path=os.getenv("CONTEXT_PATH", "data/contexts.json"),
             call_prefixes=parse_call_prefixes(os.getenv("CALL_PREFIXES", "리오야")),
+            other_bot_call_prefixes=parse_call_prefixes(
+                os.getenv("OTHER_BOT_CALL_PREFIXES", ",".join(DEFAULT_OTHER_BOT_CALL_PREFIXES)),
+                variable="OTHER_BOT_CALL_PREFIXES",
+            ),
             dm_always_reply=dm == "true",
             always_reply_channel_ids=parse_always_reply_channel_ids(
                 os.getenv("ALWAYS_REPLY_CHANNEL_IDS", "")

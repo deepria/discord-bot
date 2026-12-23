@@ -12,6 +12,19 @@ def mentioned_user_ids(content: str) -> set[int]:
     return {int(value) for value in _USER_MENTION.findall(content)}
 
 
+def starts_with_other_bot_call(message, text: str, bot_id: int, prefixes: tuple[str, ...]) -> bool:
+    """Recognize a leading call, leaving names elsewhere in the sentence to the classifier."""
+    text = text.lstrip().casefold()
+    mention = _USER_MENTION.match(text)
+    if mention and not re.match(r"\w", text[mention.end():]):
+        target_id = int(mention[1])
+        return target_id != bot_id and any(
+            user.id == target_id and getattr(user, "bot", False)
+            for user in getattr(message, "mentions", ())
+        )
+    return any(re.match(re.escape(prefix.casefold()) + r"(?!\w)", text) for prefix in prefixes)
+
+
 @dataclass(frozen=True)
 class Scope:
     guild_id: int | None

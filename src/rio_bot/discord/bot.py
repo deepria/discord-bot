@@ -33,7 +33,14 @@ from .memory_commands import MemoryCommands, MemoryMode
 from .output_safety import neutralize_mentions
 from .presence import PresenceController
 from .recent import RecentMessages
-from .routing import Scope, chunks, is_automated_message, mentioned_user_ids, trigger_text
+from .routing import (
+    Scope,
+    chunks,
+    is_automated_message,
+    mentioned_user_ids,
+    starts_with_other_bot_call,
+    trigger_text,
+)
 from .store import Store
 
 log = logging.getLogger("rio")
@@ -400,6 +407,10 @@ class RioClient(discord.Client):
     async def auto_reply_is_for_other(self, message, scope, text, reply_author_id, use_chat_log):
         if reply_author_id is not None and reply_author_id != scope.user_id:
             return reply_author_id != self.user.id
+        if starts_with_other_bot_call(
+            message, text, self.user.id, self.settings.other_bot_call_prefixes,
+        ):
+            return True
 
         classify = getattr(self.llm, "auto_reply_is_for_other", None)
         if classify is None or not text or len(text) > 4000:
