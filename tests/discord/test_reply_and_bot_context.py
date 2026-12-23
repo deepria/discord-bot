@@ -221,7 +221,7 @@ async def test_auto_reply_routes_explicit_calls_and_conservative_addressee_decis
     bot.recent.mark_hydrated(scope)
     now = datetime.now(UTC)
 
-    def message(message_id, content, *, reply_to=None):
+    def message(message_id, content, *, reply_to=None, mentions=()):
         reference = None
         if reply_to is not None:
             reference = NS(
@@ -230,12 +230,18 @@ async def test_auto_reply_routes_explicit_calls_and_conservative_addressee_decis
             )
         return NS(
             id=message_id, content=content, author=author, channel=channel, guild=guild,
-            webhook_id=None, mentions=[], reference=reference, created_at=now,
+            webhook_id=None, mentions=mentions, reference=reference, created_at=now,
         )
 
-    await bot.on_message(message(3, "저녁에 보자", reply_to=200))
-    await bot.on_message(message(4, "민수야 다섯 시에 보자"))
     classifier = bot.llm.auto_reply_is_for_other
+    await bot.on_message(message(3, "히나야 리오에게 인사해"))
+    await bot.on_message(message(4, "케이야, 리오랑 이야기해 봐"))
+    await bot.on_message(message(5, "<@300> 리오에게 인사해", mentions=[NS(id=300, bot=True)]))
+    classifier.assert_not_awaited()
+    channel.send.assert_not_awaited()
+
+    await bot.on_message(message(6, "저녁에 보자", reply_to=200))
+    await bot.on_message(message(7, "민수야 다섯 시에 보자"))
     classifier.assert_awaited_once()
     assert [row["content"] for row in classifier.call_args.kwargs["recent"]] == [
         "몇 시에 만날까?",
@@ -243,15 +249,16 @@ async def test_auto_reply_routes_explicit_calls_and_conservative_addressee_decis
     channel.send.assert_not_awaited()
     assert store.history(scope) == []
     assert not bot.cooldowns
-    assert all(not row["direct_trigger"] for row in bot.recent.candidates(scope, 5)[-2:])
+    assert all(not row["direct_trigger"] for row in bot.recent.candidates(scope, 8)[-5:])
 
-    await bot.on_message(message(5, "리오야 오늘 어땠어?", reply_to=200))
-    await bot.on_message(message(6, "그래, 고마워", reply_to=99))
+    await bot.on_message(message(8, "리오야 케이한테 무슨 일 있어?", reply_to=200))
+    await bot.on_message(message(9, "그래, 고마워", reply_to=99))
     classifier.assert_awaited_once()
     assert channel.send.await_count == 2
 
-    await bot.on_message(message(7, "그냥 좀 피곤했어"))
+    await bot.on_message(message(10, "케이야말로 리오랑 잘 맞는 것 같아"))
     assert classifier.await_count == 2
+    assert classifier.call_args.kwargs["current"]["content"] == "케이야말로 리오랑 잘 맞는 것 같아"
     assert channel.send.await_count == 3
 
 
