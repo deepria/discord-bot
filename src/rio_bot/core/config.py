@@ -10,7 +10,7 @@ GEMINI_THINKING_LEVELS = frozenset({"minimal", "low", "medium", "high"})
 EXTERNAL_CONTEXT_POLICIES = frozenset({"full", "bot_interactions_only"})
 MODEL_ROUTING_MODES = frozenset({"fixed", "adaptive"})
 SEMANTIC_ROUTING_MODES = frozenset({"off", "shadow", "active"})
-DEFAULT_OTHER_BOT_CALL_PREFIXES = ("히나야", "케이야")
+DEFAULT_OTHER_BOT_CALL_PREFIXES = ("히나야", "케이야", "호시노야", "키사키야")
 
 
 def parse_call_prefixes(value: str, *, variable: str = "CALL_PREFIXES") -> tuple[str, ...]:
