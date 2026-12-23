@@ -256,14 +256,15 @@ async def test_auto_reply_routes_explicit_calls_and_conservative_addressee_decis
 
 
 @pytest.mark.asyncio
-async def test_other_bot_live_message_is_captured_in_all_mode(client):
+@pytest.mark.parametrize(("is_bot", "webhook_id"), [(True, None), (False, 301)])
+async def test_automated_live_message_is_captured_in_all_mode(client, is_bot, webhook_id):
     bot, _ = client
     channel = FakeHistoryChannel(10)
     message = NS(
         id=60,
         content="히대콤",
-        author=NS(id=300, bot=True, display_name="다른 봇"),
-        webhook_id=None,
+        author=NS(id=300, bot=is_bot, display_name="다른 봇"),
+        webhook_id=webhook_id,
         guild=NS(id=1),
         channel=channel,
         mentions=[],
@@ -296,14 +297,17 @@ async def test_other_bot_live_message_is_omitted_in_direct_mode(client):
 
 
 @pytest.mark.asyncio
-async def test_history_hydration_keeps_other_bots_only_in_all_mode(client):
+@pytest.mark.parametrize(("is_bot", "webhook_id"), [(True, None), (False, 301)])
+async def test_history_hydration_keeps_ambient_automated_messages_in_all_mode(
+    client, is_bot, webhook_id,
+):
     bot, store = client
     now = datetime.now(UTC)
     bot_message = NS(
         id=70,
         content="다른 봇의 최근 말",
-        author=NS(id=300, bot=True, display_name="다른 봇"),
-        webhook_id=None,
+        author=NS(id=300, bot=is_bot, display_name="다른 봇"),
+        webhook_id=webhook_id,
         created_at=now - timedelta(minutes=1),
         mentions=[],
         guild=NS(id=1),
@@ -322,3 +326,57 @@ async def test_history_hydration_keeps_other_bots_only_in_all_mode(client):
     set_capture_mode_override(store, "global", "direct")
     await bot.hydrate_recent_history(current, scope)
     assert bot.recent.context(scope, current.id) == []
+
+
+@pytest.mark.asyncio
+async def test_rio_answers_automated_calls_without_continuing_an_automated_reply_chain(client):
+    bot, store = client
+    bot.settings = Settings("test", "test", cooldown=0, always_reply_channel_ids=(10,))
+    bot.llm.answer = AsyncMock(return_value="안녕")
+    bot.command = AsyncMock()
+    guild = NS(id=1, emojis=[], me=NS(), default_role=NS())
+    channel = MagicMock(spec=discord.TextChannel, id=10, guild=guild)
+    channel.permissions_for.return_value = NS(view_channel=False, read_message_history=True)
+    channel.typing.return_value.__aenter__ = AsyncMock()
+    channel.typing.return_value.__aexit__ = AsyncMock()
+    channel.send = AsyncMock(side_effect=[NS(id=110), NS(id=120), NS(id=130)])
+    kei = NS(id=300, bot=True, display_name="케이")
+    hook = NS(id=301, bot=False, display_name="웹훅")
+    rio = NS(id=99, bot=True, display_name="리오")
+
+    def message(message_id, author, content, *, webhook_id=None, reply_to=None):
+        reference = None
+        if reply_to is not None:
+            target = NS(id=reply_to, author=rio, channel=channel, content="안녕")
+            reference = NS(message_id=reply_to, channel_id=10, resolved=target)
+        return NS(
+            id=message_id, author=author, content=content, guild=guild, channel=channel,
+            mentions=[], webhook_id=webhook_id, reference=reference,
+        )
+
+    await bot.on_message(message(100, hook, "오늘은 행사가 있어요", webhook_id=301))
+    bot.llm.answer.assert_not_awaited()
+
+    await bot.on_message(message(101, kei, "아, 리오 씨 안녕하세요."))
+    args, kwargs = bot.llm.answer.await_args
+    assert args[3] == "아, 리오 씨 안녕하세요."
+    assert not kwargs["use_memory"]
+    assert [(row["role"], row["content"]) for row in kwargs["channel_context"]] == [
+        ("bot", "오늘은 행사가 있어요"),
+    ]
+    send_options = channel.send.await_args.kwargs
+    assert send_options["reference"].message_id == 101
+    assert send_options["allowed_mentions"].to_dict() == {"parse": []}
+    assert store.history(Scope(1, 10, kei.id)) == []
+
+    await bot.on_message(message(111, kei, "리오야 또 안녕", reply_to=110))
+    bot.llm.answer.assert_awaited_once()
+    await bot.on_message(message(112, rio, "리오야 내 메시지"))
+    bot.llm.answer.assert_awaited_once()
+
+    await bot.on_message(message(114, kei, "그 말 재밌다", reply_to=90))
+    assert bot.llm.answer.await_args.args[3] == "그 말 재밌다"
+    await bot.on_message(message(121, hook, "<@99> 행사 시작이에요", webhook_id=301))
+    assert bot.llm.answer.await_args.args[3] == "행사 시작이에요"
+    assert bot.llm.answer.await_count == 3
+    bot.command.assert_not_awaited()

@@ -25,7 +25,7 @@ from .chatlog_capture_commands import install_chatlog_capture
 from .config import Settings
 from .forward_context import forward_context_rows, is_forward
 from .reply_context import REPLY_CONTEXT, reply_context_rows, resolve_reply_target
-from .routing import Scope, trigger_text
+from .routing import Scope, is_automated_message, trigger_text
 from .slash_commands import install_slash_commands
 from .target_context import TARGET_CONTEXT, collect
 from .target_recent import CURRENT_DIRECT_TRIGGER, TargetAwareRecentMessages
@@ -305,15 +305,13 @@ class RioClient(BaseRioClient):
                 after=after,
                 oldest_first=False,
             ):
-                if old.webhook_id is not None:
-                    continue
                 own_bot = self.user is not None and old.author.id == self.user.id
                 # Discord history does not reliably identify who an old Rio message answered.
                 # Such rows would fail closed later anyway and can evict useful user messages from
                 # the bounded buffer, so do not hydrate them at all.
                 if own_bot:
                     continue
-                other_bot = bool(old.author.bot)
+                other_bot = is_automated_message(old)
                 historical_text = trigger_text(
                     old,
                     self.user.id,
@@ -351,7 +349,23 @@ class RioClient(BaseRioClient):
     async def on_message(self, message):
         if self.user is None:
             return await super().on_message(message)
+        if message.author.id == self.user.id:
+            return
+        automated = is_automated_message(message)
         triggered_text = self.message_trigger(message)
+        reply_target = None
+        reply_author_id = None
+        if triggered_text is not None or automated:
+            try:
+                reply_target = await resolve_reply_target(message)
+                if getattr(message, "type", discord.MessageType.reply) == discord.MessageType.reply:
+                    reply_author_id = getattr(getattr(reply_target, "author", None), "id", None)
+            except Exception as exc:  # noqa: BLE001 - an unreadable reply doesn't block direct calls.
+                log.warning("Reply context lookup skipped (%s)", type(exc).__name__)
+        if automated:
+            triggered_text = self.message_trigger(message, reply_author_id=reply_author_id)
+            if triggered_text is None:
+                return await super().on_message(message, reply_author_id=reply_author_id)
         text = observable_discord_text(triggered_text) if triggered_text is not None else None
         authored, _ = split_inline_quotes(text or "")
         scope = Scope(
@@ -360,41 +374,14 @@ class RioClient(BaseRioClient):
             message.author.id,
         )
 
-        # Other bots never trigger Rio, but in `capture=all` their visible channel messages are
-        # useful conversational context just like human side chatter. `capture=direct` keeps its
-        # stricter privacy/attention boundary and omits them unless the current user explicitly
-        # replies to one, which is handled below as request-scoped reply context.
-        own_bot = message.author.id == self.user.id
-        if message.author.bot and not own_bot:
-            if (
-                message.webhook_id is None
-                and scope.guild_id is not None
-                and self.store.chat_log_enabled(scope)
-                and capture_mode(self.store, scope) == "all"
-                and message.content
-            ):
-                self.recent.add(
-                    scope,
-                    message.id,
-                    message.author.display_name,
-                    message.content,
-                    role="bot",
-                    direct_trigger=False,
-                )
-            return
-
         direct_only = scope.guild_id is not None and capture_mode(self.store, scope) == "direct"
         sampled = []
         replied = []
-        reply_author_id = None
         visuals = []
         forwarded = []
         audio = []
         if text is not None:
             try:
-                reply_target = await resolve_reply_target(message)
-                if getattr(message, "type", discord.MessageType.reply) == discord.MessageType.reply:
-                    reply_author_id = getattr(getattr(reply_target, "author", None), "id", None)
                 replied = reply_context_rows(
                     reply_target, self.user.id, call_prefixes=self.settings.call_prefixes,
                 )
@@ -413,19 +400,20 @@ class RioClient(BaseRioClient):
                     forwarded.extend(await forward_context_rows(
                         reply_target, message, "explicit_reply", limit=2 - len(forwarded),
                     ))
-                sampled = await collect(
-                    message,
-                    self.user.id,
-                    authored,
-                    direct_only=direct_only,
-                    call_prefixes=self.settings.call_prefixes,
-                )
+                if not automated:
+                    sampled = await collect(
+                        message,
+                        self.user.id,
+                        authored,
+                        direct_only=direct_only,
+                        call_prefixes=self.settings.call_prefixes,
+                    )
                 visuals = await collect_visual_inputs(message, limits=self.vision_limits)
             except Exception as exc:  # noqa: BLE001 - request-scoped context must fail open.
                 log.warning("Request context collection skipped (%s)", type(exc).__name__)
         public_request = (
             _public_context_request(scope, authored, sampled)
-            if text is not None
+            if text is not None and not automated
             else (False, ())
         )
         target_token = TARGET_CONTEXT.set(tuple(sampled))
@@ -451,7 +439,9 @@ class RioClient(BaseRioClient):
 
         dm_token = CURRENT_PUBLIC_DM_LOOKUP.set(dm_lookup)
         private_dm_token = CURRENT_PRIVATE_DM.set(scope.conversation if private_dm else None)
-        history = ChatHistory(message, self.user.id, self.store, self.settings, self.events)
+        history = None if automated else ChatHistory(
+            message, self.user.id, self.store, self.settings, self.events,
+        )
         history_token = CURRENT_CHAT_HISTORY.set(history)
 
         # Explicit references reach the model separately from the user's own words.

@@ -3,6 +3,7 @@ import logging
 import sys
 import time
 import weakref
+from collections import deque
 from contextlib import nullcontext
 from datetime import timedelta
 from pathlib import Path
@@ -32,7 +33,7 @@ from .memory_commands import MemoryCommands, MemoryMode
 from .output_safety import neutralize_mentions
 from .presence import PresenceController
 from .recent import RecentMessages
-from .routing import Scope, chunks, mentioned_user_ids, trigger_text
+from .routing import Scope, chunks, is_automated_message, mentioned_user_ids, trigger_text
 from .store import Store
 
 log = logging.getLogger("rio")
@@ -90,6 +91,7 @@ class RioClient(discord.Client):
         self.tree.add_command(MemoryCommands(self))
         self.locks = weakref.WeakValueDictionary()
         self.cooldowns = {}
+        self.automated_reply_ids = deque(maxlen=512)
         self.recent = RecentMessages(budget=settings.channel_context_chars)
         self.channel_locks = weakref.WeakValueDictionary()
         self.slots = asyncio.Semaphore(settings.concurrency)
@@ -272,11 +274,8 @@ class RioClient(discord.Client):
                 after=after,
                 oldest_first=False,
             ):
-                if old.webhook_id is not None:
-                    continue
                 own_bot = self.user is not None and old.author.id == self.user.id
-                if old.author.bot and not own_bot:
-                    continue
+                automated = is_automated_message(old)
                 historical_text = trigger_text(
                     old, self.user.id, self.settings.dm_always_reply, self.settings.call_prefixes)
                 if self._management_text(historical_text) or not old.content:
@@ -288,7 +287,7 @@ class RioClient(discord.Client):
                     old.id,
                     old.author.display_name,
                     observable_discord_text(old.content, triggered_text=historical_text),
-                    role="assistant" if own_bot else "user",
+                    role="assistant" if own_bot else "bot" if automated else "user",
                     unix_time=old.created_at.timestamp(),
                     direct_trigger=historical_text is not None,
                 )
@@ -381,15 +380,21 @@ class RioClient(discord.Client):
                 break
         return allowed
 
-    def message_trigger(self, message):
+    def message_trigger(self, message, *, reply_author_id=None):
+        reference_id = getattr(getattr(message, "reference", None), "message_id", None)
+        if is_automated_message(message) and reference_id in self.automated_reply_ids:
+            # A bot can start a turn, but cannot keep replying to the resulting automated chain.
+            return None
         return trigger_text(
             message, self.user.id, self.settings.dm_always_reply, self.settings.call_prefixes,
             always_reply_channel_ids=self.settings.always_reply_channel_ids,
+            reply_author_id=reply_author_id,
         )
 
-    def record_recent_message(self, scope, message, text, *, direct_trigger):
+    def record_recent_message(self, scope, message, text, *, direct_trigger, role="user"):
         self.recent.add(
-            scope, message.id, message.author.display_name, text, direct_trigger=direct_trigger,
+            scope, message.id, message.author.display_name, text,
+            direct_trigger=direct_trigger, role=role,
         )
 
     async def auto_reply_is_for_other(self, message, scope, text, reply_author_id, use_chat_log):
@@ -436,7 +441,10 @@ class RioClient(discord.Client):
         if (guild_id is not None and self.settings.allowed_guild_ids
                 and guild_id not in self.settings.allowed_guild_ids):
             return
-        triggered_text = self.message_trigger(message)
+        if message.author.id == self.user.id:
+            return
+        automated = is_automated_message(message)
+        triggered_text = self.message_trigger(message, reply_author_id=reply_author_id)
         text = observable_discord_text(triggered_text) if triggered_text is not None else None
         authored_text, _ = split_inline_quotes(text) if text is not None else ("", "")
         if self.pending_count >= 100:
@@ -446,8 +454,6 @@ class RioClient(discord.Client):
             permissions = message.channel.permissions_for(message.guild.default_role)
             public_at_capture = permissions.view_channel and permissions.read_message_history
         scope = Scope(guild_id, message.channel.id, message.author.id, public_at_capture)
-        if message.author.bot or message.webhook_id is not None:
-            return
         self.events.emit(
             "discord_message_received",
             message_id=str(message.id),
@@ -460,7 +466,7 @@ class RioClient(discord.Client):
         received_chat_log = self.store.chat_log_enabled(scope)
         management = self._management_text(text)
         auto_reply = (
-            guild_id is not None and text is not None
+            not automated and guild_id is not None and text is not None
             and trigger_text(message, self.user.id, prefixes=self.settings.call_prefixes) is None
         )
         if text is not None:
@@ -477,7 +483,7 @@ class RioClient(discord.Client):
         if guild_id is not None and received_chat_log and not management and not auto_reply:
             self.record_recent_message(
                 scope, message, text if text is not None else message.content,
-                direct_trigger=text is not None,
+                direct_trigger=text is not None, role="bot" if automated else "user",
             )
         if text is None:
             return
@@ -488,6 +494,14 @@ class RioClient(discord.Client):
         channel_lock = self.channel_lock(scope)
         # One lock per realm+user, including all channels, so /기억삭제 cannot race a response.
         key = scope.user_note
+        cooldown_key = scope.channel if automated else key
+        allowed_mentions = discord.AllowedMentions.none() if automated else self.safe_allowed_mentions
+        reply_options = {"allowed_mentions": allowed_mentions}
+        if automated:
+            reply_options["reference"] = discord.MessageReference(
+                message_id=message.id, channel_id=scope.channel_id, guild_id=guild_id,
+                fail_if_not_exists=False,
+            )
         lock = self.locks.get(key)
         if lock is None:
             lock = asyncio.Lock()
@@ -498,10 +512,12 @@ class RioClient(discord.Client):
         try:
             async with channel_lock, lock:
                 mode = MemoryMode(self.store.memory_mode(scope))
-                use_memory = received_mode.reads and mode.reads
-                save_memory = received_mode.writes and mode.writes
+                use_memory = not automated and received_mode.reads and mode.reads
+                save_memory = not automated and received_mode.writes and mode.writes
                 use_chat_log = received_chat_log and self.store.chat_log_enabled(scope)
                 if self.store.seen(message.id):
+                    return
+                if automated and self.message_trigger(message, reply_author_id=reply_author_id) is None:
                     return
                 if auto_reply:
                     skip = await self.auto_reply_is_for_other(
@@ -528,14 +544,15 @@ class RioClient(discord.Client):
                 if len(text) > 4000:
                     await self.send_text(message.channel, "한 번에 4000자 이내로 이야기해 주세요.")
                     return
-                command_reply = await self.command(message, scope, text)
-                if command_reply is not None:
-                    await self.send_text(message.channel, command_reply)
-                    return
+                if not automated:
+                    command_reply = await self.command(message, scope, text)
+                    if command_reply is not None:
+                        await self.send_text(message.channel, command_reply)
+                        return
                 now = time.monotonic()
                 self.cooldowns = {k: v for k, v in self.cooldowns.items()
                                   if now - v < self.settings.cooldown}
-                if key in self.cooldowns:
+                if cooldown_key in self.cooldowns:
                     return
                 has_explicit_context = bool(
                     CURRENT_FORWARD_CONTEXT.get() or CURRENT_AUDIO_CONTEXT.get()
@@ -543,12 +560,13 @@ class RioClient(discord.Client):
                 # A filtered scene can look empty even though there was more than a bare call.
                 if triggered_text and not text and not has_explicit_context:
                     return
-                self.cooldowns[key] = now
+                self.cooldowns[cooldown_key] = now
                 if not text and not has_explicit_context:
-                    await self.send_text(
-                        message.channel,
-                        _bare_call_reply(scope),
-                    )
+                    if automated:
+                        sent = await message.channel.send("응, 듣고 있어.", **reply_options)
+                        self.automated_reply_ids.append(sent.id)
+                    else:
+                        await self.send_text(message.channel, _bare_call_reply(scope))
                     return
                 if guild_id is not None and use_chat_log:
                     await self.hydrate_recent_history(message, scope)
@@ -598,15 +616,21 @@ class RioClient(discord.Client):
                                 answer = "기억이 갱신됐어요. 다시 말해 주세요."
                             answer = render_emojis(answer, [e for e in emoji_catalog if e["id"] in current])
                             answer = neutralize_mentions(answer)
+                            if automated:
+                                answer = discord.utils.escape_mentions(answer)
                             if not answer:
                                 answer = "응, 선생님."
-                            sent = await message.channel.send(
-                                next(chunks(answer)), allowed_mentions=self.safe_allowed_mentions)
-                            for part in list(chunks(answer))[1:]:
+                            parts = chunks(answer)
+                            sent = await message.channel.send(next(parts), **reply_options)
+                            if automated:
+                                self.automated_reply_ids.append(sent.id)
+                            for part in parts:
                                 if not memory_turn.valid:
                                     break
-                                await message.channel.send(
-                                    part, allowed_mentions=self.safe_allowed_mentions)
+                                continuation = await message.channel.send(
+                                    part, allowed_mentions=allowed_mentions)
+                                if automated:
+                                    self.automated_reply_ids.append(continuation.id)
                             save_memory = save_memory and memory_turn.valid
                             self.events.emit(
                                 "discord_response_sent",
@@ -654,7 +678,7 @@ class RioClient(discord.Client):
                                         )
                                 except Exception as exc:  # noqa: BLE001 - retain the reply path on shadow failure
                                     log.warning("Structured memory extraction deferred (%s)", type(exc).__name__)
-                        elif memory_turn.valid:
+                        elif not automated and memory_turn.valid:
                             self.store.invalidate_last_search_outcome(scope)
                 self.events.emit(
                     "turn.completed",

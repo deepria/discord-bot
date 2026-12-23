@@ -6,7 +6,7 @@ import discord
 from rio_bot.core.message_provenance import observable_discord_text
 
 from .forward_context import is_forward
-from .routing import trigger_text
+from .routing import is_automated_message, trigger_text
 
 log = logging.getLogger("rio")
 
@@ -25,7 +25,7 @@ def _row(target, bot_id: int, call_prefixes: tuple[str, ...]) -> dict | None:
         return None
 
     own_bot = user_id == bot_id
-    other_bot = bool(getattr(author, "bot", False)) or getattr(target, "webhook_id", None) is not None
+    other_bot = is_automated_message(target)
     role = "assistant" if own_bot else ("bot" if other_bot else "user")
     created_at = getattr(target, "created_at", None)
     return {

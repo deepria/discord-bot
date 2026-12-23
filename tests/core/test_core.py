@@ -42,9 +42,22 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(trigger_text(message("안녕", mentions=[99], reference=NS()), 99), "안녕")
         self.assertIsNone(trigger_text(message("안녕", reference=NS()), 99))
 
-    def test_bot_and_webhook_never_trigger(self):
-        self.assertIsNone(trigger_text(message("리오야 안녕", bot=True), 99))
-        self.assertIsNone(trigger_text(message("리오야 안녕", webhook=1), 99))
+    def test_bot_and_webhook_require_addressing_rio_in_a_server(self):
+        for author in ({"bot": True}, {"webhook": 1}):
+            with self.subTest(author=author):
+                ambient = message("시나리오 얘기 중이야", **author)
+                ambient.channel = NS(id=10)
+                self.assertIsNone(trigger_text(ambient, 99, always_reply_channel_ids=(10,)))
+                self.assertIsNone(trigger_text(message("리오야 안녕", dm=True, **author), 99))
+                self.assertEqual(trigger_text(message("리오야 안녕", **author), 99), "안녕")
+                self.assertEqual(
+                    trigger_text(message("아, 리오 씨 안녕하세요.", **author), 99),
+                    "아, 리오 씨 안녕하세요.",
+                )
+                self.assertEqual(trigger_text(message("<@99> 알림", **author), 99), "알림")
+                self.assertEqual(
+                    trigger_text(message("안녕", **author), 99, reply_author_id=99), "안녕",
+                )
 
     def test_dm_config(self):
         self.assertIsNone(trigger_text(message("안녕", dm=True), 99))
