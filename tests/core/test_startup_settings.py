@@ -16,6 +16,19 @@ def startup(tmp_path):
     return StartupSettings(base)
 
 
+def test_startup_settings_load_while_new_store_remains_open(tmp_path):
+    base = Settings(api_key="test-only", discord_token="test-only",
+                    db_path=str(tmp_path / "rio.sqlite3"))
+    store = Store(base.db_path, base.history_turns)
+    try:
+        # The real entrypoint keeps Store open while the startup loader opens a second connection.
+        _, revision = StartupSettings(base).load()
+        assert revision == "default"
+        assert not store.db.in_transaction
+    finally:
+        store.close()
+
+
 def test_saved_settings_apply_only_after_matching_ready(startup):
     saved = startup.save({"bare_call_text": "여기 있어.", "history_turns": 15}, None, "123")
     revision = saved["saved_revision"]
