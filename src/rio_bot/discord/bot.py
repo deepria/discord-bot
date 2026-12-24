@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import sqlite3
 import sys
 import time
 import weakref
@@ -15,6 +16,7 @@ from rio_bot.ai.audio_context import CURRENT_AUDIO_CONTEXT
 from rio_bot.ai.chat_history_context import CURRENT_CHAT_HISTORY
 from rio_bot.ai.egress_policy import filter_channel_context
 from rio_bot.ai.forward_context import CURRENT_FORWARD_CONTEXT
+from rio_bot.core.config import DEFAULT_BARE_CALL_TEXT
 from rio_bot.core.message_provenance import (
     message_segments,
     observable_discord_text,
@@ -41,6 +43,7 @@ from .routing import (
     starts_with_other_bot_call,
     trigger_text,
 )
+from .settings_catalog import refresh_settings_catalog
 from .store import Store
 
 log = logging.getLogger("rio")
@@ -70,8 +73,8 @@ def safe_allowed_mentions(*, allow_users: bool) -> discord.AllowedMentions:
     )
 
 
-def _bare_call_reply(scope: Scope) -> str:
-    return "응, 선생 듣고있어."
+def _bare_call_reply(scope: Scope, settings=None) -> str:
+    return settings.bare_call_text if settings is not None else DEFAULT_BARE_CALL_TEXT
 
 
 class RioClient(discord.Client):
@@ -91,6 +94,8 @@ class RioClient(discord.Client):
             else Path(settings.db_path).parent / "logs" / "status.json"
         )
         self.runtime_status = RuntimeStatusWriter(str(status_path))
+        self.startup_settings = None
+        self.startup_revision = None
         self.emoji_registry = EmojiRegistry(self, self.store)
         self.emoji_admin_ids = set(settings.bot_admin_ids)
         self.tree = discord.app_commands.CommandTree(self)
@@ -107,6 +112,7 @@ class RioClient(discord.Client):
         self.stopping = False
         self._close_task = None
         self._runtime_config_task = None
+        self._settings_catalog_task = None
         self._presence = None
         self._presence_task = None
         self._policy_snapshot = None
@@ -158,6 +164,21 @@ class RioClient(discord.Client):
         if self._presence is not None:
             self._presence.connection_changed(True)
         self._publish_runtime_status(connected=True)
+        if self.startup_revision is not None and self._settings_catalog_task is None:
+            self._settings_catalog_task = asyncio.create_task(refresh_settings_catalog(self))
+        if self.startup_settings is not None:
+            startup = self.startup_settings
+            for attempt in range(3):
+                try:
+                    startup.ready(self.startup_revision)
+                except sqlite3.Error:
+                    if attempt == 2:
+                        log.error("Startup settings readiness could not be recorded")
+                    else:
+                        await asyncio.sleep(1)
+                else:
+                    self.startup_settings = None
+                    break
         log.info(
             "Discord connected (id=%s provider=%s model=%s guilds=%s latency_ms=%s)",
             self.user.id,
@@ -190,6 +211,7 @@ class RioClient(discord.Client):
             "guild_count": len(self.guilds),
             "latency_ms": self._latency_ms(),
             "pending_requests": self.pending_count,
+            "startup_revision": self.startup_revision,
         }
         self.runtime_status.write(**values)
         self.events.emit("discord_connection", **values)
@@ -223,6 +245,10 @@ class RioClient(discord.Client):
             if runtime_config_task is not None:
                 runtime_config_task.cancel()
                 await asyncio.gather(runtime_config_task, return_exceptions=True)
+            catalog_task = getattr(self, "_settings_catalog_task", None)
+            if catalog_task is not None:
+                catalog_task.cancel()
+                await asyncio.gather(catalog_task, return_exceptions=True)
             if self.active_tasks:
                 active = list(self.active_tasks)
                 _, pending = await asyncio.wait(
@@ -254,7 +280,7 @@ class RioClient(discord.Client):
             log.warning("%s shutdown failed (%s)", label, type(exc).__name__)
 
     async def send_text(self, channel, text):
-        for part in chunks(neutralize_mentions(text)):
+        for part in chunks(neutralize_mentions(text), self.settings.chunk_limit):
             await channel.send(part, allowed_mentions=self.safe_allowed_mentions)
 
     @staticmethod
@@ -389,6 +415,8 @@ class RioClient(discord.Client):
 
     def message_trigger(self, message, *, reply_author_id=None):
         reference_id = getattr(getattr(message, "reference", None), "message_id", None)
+        if is_automated_message(message) and not self.settings.reply_to_external_bots:
+            return None
         if is_automated_message(message) and reference_id in self.automated_reply_ids:
             # A bot can start a turn, but cannot keep replying to the resulting automated chain.
             return None
@@ -396,6 +424,7 @@ class RioClient(discord.Client):
             message, self.user.id, self.settings.dm_always_reply, self.settings.call_prefixes,
             always_reply_channel_ids=self.settings.always_reply_channel_ids,
             reply_author_id=reply_author_id,
+            reply_to_rio=self.settings.reply_to_rio,
         )
 
     def record_recent_message(self, scope, message, text, *, direct_trigger, role="user"):
@@ -413,7 +442,7 @@ class RioClient(discord.Client):
             return True
 
         classify = getattr(self.llm, "auto_reply_is_for_other", None)
-        if classify is None or not text or len(text) > 4000:
+        if classify is None or not text or len(text) > self.settings.input_limit:
             return False
 
         recent = []
@@ -458,7 +487,7 @@ class RioClient(discord.Client):
         triggered_text = self.message_trigger(message, reply_author_id=reply_author_id)
         text = observable_discord_text(triggered_text) if triggered_text is not None else None
         authored_text, _ = split_inline_quotes(text) if text is not None else ("", "")
-        if self.pending_count >= 100:
+        if self.pending_count >= self.settings.pending_limit:
             return
         public_at_capture = False
         if guild_id is not None and isinstance(message.channel, discord.TextChannel):
@@ -531,7 +560,7 @@ class RioClient(discord.Client):
                 if automated and self.message_trigger(message, reply_author_id=reply_author_id) is None:
                     return
                 if auto_reply:
-                    skip = await self.auto_reply_is_for_other(
+                    skip = self.settings.auto_reply_skip_other and await self.auto_reply_is_for_other(
                         message, scope, authored_text, reply_author_id, use_chat_log,
                     )
                     if use_chat_log and not management:
@@ -552,8 +581,10 @@ class RioClient(discord.Client):
                     operation="answer",
                     scope="guild" if guild_id is not None else "dm",
                 )
-                if len(text) > 4000:
-                    await self.send_text(message.channel, "한 번에 4000자 이내로 이야기해 주세요.")
+                if len(text) > self.settings.input_limit:
+                    await self.send_text(message.channel, self.settings.input_limit_reply_text.replace(
+                        "{limit}", str(self.settings.input_limit)
+                    ))
                     return
                 if not automated:
                     command_reply = await self.command(message, scope, text)
@@ -574,10 +605,12 @@ class RioClient(discord.Client):
                 self.cooldowns[cooldown_key] = now
                 if not text and not has_explicit_context:
                     if automated:
-                        sent = await message.channel.send("응, 듣고 있어.", **reply_options)
+                        sent = await message.channel.send(
+                            neutralize_mentions(self.settings.automated_bare_call_text), **reply_options
+                        )
                         self.automated_reply_ids.append(sent.id)
                     else:
-                        await self.send_text(message.channel, _bare_call_reply(scope))
+                        await self.send_text(message.channel, _bare_call_reply(scope, self.settings))
                     return
                 if guild_id is not None and use_chat_log:
                     await self.hydrate_recent_history(message, scope)
@@ -624,14 +657,14 @@ class RioClient(discord.Client):
                             reference_derived = has_explicit_context or (history is not None and history.used)
                             current = {e["id"] for e in await self.emoji_registry.catalog(message.channel)}
                             if not memory_turn.valid:
-                                answer = "기억이 갱신됐어요. 다시 말해 주세요."
+                                answer = self.settings.memory_reset_reply_text
                             answer = render_emojis(answer, [e for e in emoji_catalog if e["id"] in current])
                             answer = neutralize_mentions(answer)
                             if automated:
                                 answer = discord.utils.escape_mentions(answer)
                             if not answer:
-                                answer = "응, 선생님."
-                            parts = chunks(answer)
+                                answer = neutralize_mentions(self.settings.empty_reply_text)
+                            parts = chunks(answer, self.settings.chunk_limit)
                             sent = await message.channel.send(next(parts), **reply_options)
                             if automated:
                                 self.automated_reply_ids.append(sent.id)
@@ -740,7 +773,7 @@ class RioClient(discord.Client):
                 ),
             )
             try:
-                await self.send_text(message.channel, "지금은 답변을 이어가기 어렵네요. 잠시 후 다시 불러 주세요.")
+                await self.send_text(message.channel, self.settings.error_reply_text)
             except discord.HTTPException:
                 pass
         finally:

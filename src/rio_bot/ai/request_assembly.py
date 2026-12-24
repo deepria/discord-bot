@@ -397,7 +397,7 @@ class RequestAssembler(BaseLLM):
         fact_question = information_plan.fact_question
         search_mode = information_plan.search_mode
         lore_on_demand = (
-            self.settings.lore_tool_enabled and self.settings.lore_max_items > 0
+            (self.settings.lore_tool_enabled and self.settings.lore_search_enabled) and self.settings.lore_max_items > 0
             and self.settings.lore_max_chars > 0
             and information_plan.route in {InformationRoute.LOCAL_LORE, InformationRoute.LOCAL_THEN_WEB}
         )

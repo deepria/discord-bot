@@ -8,7 +8,12 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
-from .config import Settings, parse_always_reply_channel_ids, parse_call_prefixes
+from .config import (
+    Settings,
+    parse_always_reply_channel_ids,
+    parse_call_prefixes,
+    parse_external_context_policy,
+)
 
 
 @dataclass(frozen=True)
@@ -35,6 +40,13 @@ class RuntimeConfigAudit:
 
 RUNTIME_SETTING_SPECS: dict[str, RuntimeSettingSpec] = {
     "call_prefixes": RuntimeSettingSpec("call_prefixes", "CALL_PREFIXES", "prefixes"),
+    "other_bot_call_prefixes": RuntimeSettingSpec(
+        "other_bot_call_prefixes", "OTHER_BOT_CALL_PREFIXES", "prefixes"
+    ),
+    "cooldown": RuntimeSettingSpec("cooldown", "COOLDOWN_SECONDS", "number", minimum=0, maximum=3600),
+    "external_context_policy": RuntimeSettingSpec(
+        "external_context_policy", "EXTERNAL_CONTEXT_POLICY", "context_policy"
+    ),
     "dm_always_reply": RuntimeSettingSpec("dm_always_reply", "DM_ALWAYS_REPLY", "bool"),
     "always_reply_channel_ids": RuntimeSettingSpec(
         "always_reply_channel_ids", "ALWAYS_REPLY_CHANNEL_IDS", "channel_ids", empty_allowed=True
@@ -95,12 +107,15 @@ def parse_runtime_value(spec: RuntimeSettingSpec, raw: str, *, settings=None) ->
             return False
         raise ValueError("불리언 값은 on/off 또는 true/false로 입력해 주세요.")
 
-    if spec.kind == "int":
+    if spec.kind == "context_policy":
+        return parse_external_context_policy(text)
+
+    if spec.kind in {"int", "number"}:
         try:
-            value = int(text)
+            value = int(text) if spec.kind == "int" else float(text)
         except ValueError as exc:
             raise ValueError("정수 값을 입력해 주세요.") from exc
-        if spec.minimum is not None and value < spec.minimum:
+        if spec.minimum is not None and not value >= spec.minimum:
             raise ValueError(f"{spec.env_name}는 {spec.minimum} 이상이어야 해요.")
         if spec.maximum is not None and value > spec.maximum:
             raise ValueError(f"{spec.env_name}는 {spec.maximum} 이하여야 해요.")
@@ -147,8 +162,11 @@ def decode_runtime_value(spec: RuntimeSettingSpec, encoded: str, *, settings=Non
         if type(value) is not bool:
             raise ValueError("stored value is not boolean")
         return value
-    if spec.kind == "int":
-        if type(value) is not int:
+    if spec.kind == "context_policy" and isinstance(value, str):
+        return parse_external_context_policy(value)
+    if spec.kind in {"int", "number"}:
+        accepted = (int,) if spec.kind == "int" else (int, float)
+        if type(value) not in accepted:
             raise ValueError("stored value is not integer")
         return parse_runtime_value(spec, str(value), settings=settings)
     if spec.kind == "prefixes":

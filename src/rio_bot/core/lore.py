@@ -144,7 +144,7 @@ class LoreIndex:
 
     def search(self, query: str, *, limit: int = 6, chars: int = 3200,
                include_community: bool = True, include_reference_only: bool = False,
-               include_source: bool = False) -> list[dict]:
+               include_source: bool = False, excluded_ids: frozenset[str] = frozenset()) -> list[dict]:
         if limit <= 0 or chars <= 0:
             return []
         folded = query.casefold()
@@ -153,6 +153,8 @@ class LoreIndex:
         current_state_query = bool(_CURRENT_STATE_QUERY.search(query))
         ranked = []
         for order, record in enumerate(self.records):
+            if record["id"] in excluded_ids:
+                continue
             if record["lane"] == "community_meme" and not include_community:
                 continue
             evidence_type = fact_type(record)
