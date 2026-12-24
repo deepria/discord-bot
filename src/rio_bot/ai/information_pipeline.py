@@ -34,6 +34,8 @@ class InformationPipeline(RequestAssembler):
         return looks_like_world_fact_question(content)
 
     def lore_references(self, content: str) -> list[dict]:
+        if not getattr(self.settings, "lore_search_enabled", True):
+            return []
         request = classify_information_request(content)
         references = super().lore_references(request.lore_query)
         if not request.self_profile:
@@ -53,13 +55,27 @@ class InformationPipeline(RequestAssembler):
             default_location=getattr(self.settings, "runtime_default_location", ""),
         )
 
+    @staticmethod
+    def matches(text, keywords):
+        normalized = text.casefold()
+        return any(keyword.casefold() in normalized for keyword in keywords)
+
+    def is_local_request(self, text):
+        if self.settings.search_route_priority == "lore_first" and self.settings.lore_search_enabled and (
+            self._looks_like_world_fact_question(text) or self.matches(text, self.settings.lore_search_keywords)
+        ):
+            return False
+        return self.settings.local_search_enabled and (
+            is_local_recommendation(text) or self.matches(text, self.settings.local_search_keywords)
+        )
+
     def build_information_plan(self, routing: RoutingPlan) -> InformationPlan:
         """Resolve retrieval/search decisions once, before request assembly begins."""
         query = routing.routing_query
-        if is_local_recommendation(routing.visible_content) or (
+        if self.is_local_request(routing.visible_content) or (
             (is_local_followup(routing.visible_content) or local_area_answer(routing.visible_content))
             and routing.expanded
-            and is_local_recommendation(query)
+            and self.is_local_request(query)
         ):
             area = (
                 local_area(routing.visible_content) or local_area(query)
@@ -76,24 +92,42 @@ class InformationPipeline(RequestAssembler):
                 local_recommendation=True,
                 local_area=area,
             )
-        if is_local_recommendation(routing.anchor):
+        if self.is_local_request(routing.anchor):
             query = routing.visible_content
-        request = classify_information_request(query)
         references = self.lore_references(query)
-        freshness = request.freshness
-        fact_question = self._looks_like_world_fact_question(query) and not (
-            freshness == FreshnessMode.REQUIRED and is_live_domain(query)
-        )
-        web_mode = self._web_search_mode(query, references, freshness)
+        route, freshness, fact_question, web_mode = self.classify_search_route(query, references)
         return InformationPlan(
             routing=routing,
-            route=request.route,
+            route=route,
             references=tuple(references),
             freshness=freshness,
             fact_question=fact_question,
             search_mode=web_mode,
             provenance=provenance_mode(query, web_search=web_mode != "none"),
         )
+
+    def classify_search_route(self, query, references=()):
+        request = classify_information_request(query)
+        freshness = request.freshness
+        route = request.route
+        fact_question = self.settings.lore_search_enabled and (
+            self._looks_like_world_fact_question(query)
+            or self.matches(query, self.settings.lore_search_keywords)
+        )
+        if route == InformationRoute.GENERAL and fact_question:
+            route = InformationRoute.LOCAL_THEN_WEB
+        if route in {InformationRoute.GENERAL, InformationRoute.WEB} and self.matches(
+            query, self.settings.live_info_keywords
+        ):
+            route = InformationRoute.WEB
+            freshness = FreshnessMode.REQUIRED
+        fact_question = fact_question and not (
+            freshness == FreshnessMode.REQUIRED and is_live_domain(query)
+        )
+        web_mode = self._web_search_mode(query, references, freshness)
+        if freshness == FreshnessMode.REQUIRED and not self.settings.live_search_enabled:
+            web_mode = "none"
+        return route, freshness, fact_question, web_mode
 
     async def answer(
         self,

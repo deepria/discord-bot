@@ -56,7 +56,8 @@ def is_automated_message(message) -> bool:
 def trigger_text(message, bot_id: int, dm_always_reply: bool = False,
                  prefixes: tuple[str, ...] = ("리오야",), *,
                  always_reply_channel_ids: tuple[int, ...] = (),
-                 reply_author_id: int | None = None) -> str | None:
+                 reply_author_id: int | None = None,
+                 reply_to_rio: bool = False) -> str | None:
     if getattr(message.author, "id", None) == bot_id:
         return None
     raw = message.content.lstrip()
@@ -79,7 +80,9 @@ def trigger_text(message, bot_id: int, dm_always_reply: bool = False,
         channel_id = getattr(getattr(message, "channel", None), "id", None)
         if channel_id in always_reply_channel_ids and not (ping or keyword):
             return raw.strip()
-    if not automated and not (ping or keyword or (guild is None and dm_always_reply)):
+    if not automated and not (
+        ping or keyword or (reply_to_rio and reply_author_id == bot_id) or (guild is None and dm_always_reply)
+    ):
         return None
     raw = re.sub(rf"<@!?{bot_id}>", "", raw).lstrip()
     # Re-check after removing a leading mention, so `<@bot> 리오야 ...` is normalized too.

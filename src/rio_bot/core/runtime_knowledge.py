@@ -107,6 +107,13 @@ class RuntimeKnowledgeRegistry:
             "updated_at": row["updated_at"],
         }
 
+    def active_ids(self) -> frozenset[str]:
+        if self.database is None:
+            return frozenset()
+        return frozenset(row[0] for row in self.database.db.execute(
+            "SELECT id FROM runtime_knowledge WHERE kind=? AND enabled=1", (self.kind,),
+        ))
+
     def list(self) -> list[dict]:
         if self.database is None:
             return []

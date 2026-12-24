@@ -10,6 +10,7 @@ GEMINI_THINKING_LEVELS = frozenset({"minimal", "low", "medium", "high"})
 EXTERNAL_CONTEXT_POLICIES = frozenset({"full", "bot_interactions_only"})
 MODEL_ROUTING_MODES = frozenset({"fixed", "adaptive"})
 SEMANTIC_ROUTING_MODES = frozenset({"off", "shadow", "active"})
+DEFAULT_BARE_CALL_TEXT = "응, 선생 듣고있어."
 DEFAULT_OTHER_BOT_CALL_PREFIXES = ("히나야", "케이야", "호시노야", "키사키야")
 
 
@@ -126,6 +127,28 @@ class Settings:
     always_reply_channel_ids: tuple[int, ...] = ()
     lore_tool_enabled: bool = False
     other_bot_call_prefixes: tuple[str, ...] = DEFAULT_OTHER_BOT_CALL_PREFIXES
+    character_prompt: str | None = None
+    ordinary_relationship_prompt: str | None = None
+    admin_relationship_prompt: str | None = None
+    bare_call_text: str = DEFAULT_BARE_CALL_TEXT
+    automated_bare_call_text: str = "응, 듣고 있어."
+    empty_reply_text: str = "응, 선생님."
+    error_reply_text: str = "지금은 답변을 이어가기 어렵네요. 잠시 후 다시 불러 주세요."
+    input_limit_reply_text: str = "한 번에 {limit}자 이내로 이야기해 주세요."
+    memory_reset_reply_text: str = "기억이 갱신됐어요. 다시 말해 주세요."
+    pending_limit: int = 100
+    input_limit: int = 4000
+    chunk_limit: int = 1900
+    reply_to_rio: bool = False
+    reply_to_external_bots: bool = True
+    auto_reply_skip_other: bool = True
+    live_info_keywords: tuple[str, ...] = ()
+    local_search_keywords: tuple[str, ...] = ()
+    lore_search_keywords: tuple[str, ...] = ()
+    live_search_enabled: bool = True
+    local_search_enabled: bool = True
+    lore_search_enabled: bool = True
+    search_route_priority: str = "local_first"
 
     def api_key_for(self, provider: str) -> str:
         provider = _provider(provider, "provider")

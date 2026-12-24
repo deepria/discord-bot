@@ -355,14 +355,14 @@ class RioClient(BaseRioClient):
         triggered_text = self.message_trigger(message)
         reply_target = None
         reply_author_id = None
-        if triggered_text is not None or automated:
+        if triggered_text is not None or automated or self.settings.reply_to_rio:
             try:
                 reply_target = await resolve_reply_target(message)
                 if getattr(message, "type", discord.MessageType.reply) == discord.MessageType.reply:
                     reply_author_id = getattr(getattr(reply_target, "author", None), "id", None)
             except Exception as exc:  # noqa: BLE001 - an unreadable reply doesn't block direct calls.
                 log.warning("Reply context lookup skipped (%s)", type(exc).__name__)
-        if automated:
+        if automated or self.settings.reply_to_rio:
             triggered_text = self.message_trigger(message, reply_author_id=reply_author_id)
             if triggered_text is None:
                 return await super().on_message(message, reply_author_id=reply_author_id)

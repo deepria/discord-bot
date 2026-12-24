@@ -5,6 +5,7 @@ import signal
 from rio_bot.ai.runtime_llm import LLM
 from rio_bot.core.config import Settings
 from rio_bot.core.runtime_config import RuntimeSettings
+from rio_bot.core.startup_settings import StartupSettings
 from rio_bot.core.store import Store
 
 from . import web_bot
@@ -41,9 +42,18 @@ def main():
         raise SystemExit(str(exc)) from None
 
     store = Store(base_settings.db_path, base_settings.history_turns)
-    settings = RuntimeSettings(base_settings, store)
+    startup = StartupSettings(base_settings)
+    try:
+        effective, revision = startup.load()
+    except ValueError as exc:
+        store.close()
+        raise SystemExit(str(exc)) from None
+    store.history_turns = effective.history_turns
+    settings = RuntimeSettings(effective, store)
     llm = LLM(settings)
     bot = web_bot.RioClient(settings, store=store, llm=llm)
+    bot.startup_settings = startup
+    bot.startup_revision = revision
     bot.tree.add_command(ConfigCommands(bot))
     install_sigterm_handler(bot)
     bot.run(settings.discord_token, log_handler=None)

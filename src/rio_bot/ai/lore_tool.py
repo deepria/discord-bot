@@ -39,9 +39,10 @@ def register_lore_tool(llm, telemetry):
             rows.extend(llm.story_context.search(
                 query, limit=min(1, limit - len(rows)), chars=chars // 6,
             ))
+        overlay_ids = getattr(llm, "lore_overlay_ids", frozenset)
         curated = llm.lore.search(
             query, limit=limit - len(rows), chars=chars // 2 if rows else chars,
-            include_community=False, include_source=True,
+            include_community=False, include_source=True, excluded_ids=overlay_ids(),
         )
         result = [
             {**row, "source": {"type": "administrator", "locator": row["reference"]},
@@ -56,6 +57,6 @@ def register_lore_tool(llm, telemetry):
         return {"status": "ok" if result else "empty", "results": result}
 
     async def validate():
-        return llm.settings.lore_tool_enabled
+        return llm.settings.lore_tool_enabled and getattr(llm.settings, "lore_search_enabled", True)
 
     return LocalTool(_SCHEMA, run, validate)

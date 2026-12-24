@@ -114,7 +114,7 @@ class LLM:
     def __init__(self, settings: Settings, client=None):
         self.settings = settings
         self.client = client or AsyncOpenAI(api_key=settings.api_key, timeout=45, max_retries=2)
-        self.character = (Path(settings.prompt_path).read_text(encoding="utf-8")
+        self.character = settings.character_prompt or (Path(settings.prompt_path).read_text(encoding="utf-8")
                           if settings.prompt_path else
                           files("rio_bot").joinpath("prompts/rio.md").read_text(encoding="utf-8"))
         self.admin_db = AdminDatabase(settings.db_path)
@@ -154,6 +154,12 @@ class LLM:
         # source of truth. Display names, guild permissions, roles, and DM status are never
         # authorization signals.
         relationship = self.relationship(scope)
+        custom = (
+            self.settings.admin_relationship_prompt if relationship == "husband_admin"
+            else self.settings.ordinary_relationship_prompt
+        )
+        if custom is not None:
+            return custom
         filename = (
             "special_dm.md"
             if relationship == "husband_admin"
@@ -168,6 +174,10 @@ class LLM:
             if scope.user_id in self.settings.bot_admin_ids
             else "participant"
         )
+
+    def lore_overlay_ids(self):
+        active_ids = getattr(self.runtime_lore, "active_ids", None)
+        return active_ids() if active_ids else frozenset()
 
     def lore_references(self, content: str) -> list[dict]:
         limit, chars = self.settings.lore_max_items, self.settings.lore_max_chars
@@ -193,6 +203,7 @@ class LLM:
             result.extend(self.lore.search(
                 content, limit=remaining_items, chars=remaining_chars,
                 include_community=self.settings.community_lore,
+                excluded_ids=self.lore_overlay_ids(),
             ))
         return result
 
