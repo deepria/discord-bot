@@ -135,12 +135,13 @@ class Store:
         # SQLite only permits constant defaults in ALTER TABLE ADD COLUMN. New databases
         # receive the timestamp default from the CREATE statement; migrated rows are seeded here.
         self._ensure_column("structured_memory_items", "updated_at", "TEXT")
-        self.db.execute(
-            "UPDATE structured_memory_items SET updated_at=created_at "
-            "WHERE updated_at IS NULL")
-        self.db.execute(
-            "CREATE INDEX IF NOT EXISTS structured_memory_active_owner "
-            "ON structured_memory_items(owner_id, origin_realm, status, id)")
+        with self.db:
+            self.db.execute(
+                "UPDATE structured_memory_items SET updated_at=created_at "
+                "WHERE updated_at IS NULL")
+            self.db.execute(
+                "CREATE INDEX IF NOT EXISTS structured_memory_active_owner "
+                "ON structured_memory_items(owner_id, origin_realm, status, id)")
 
     def _ensure_column(self, table: str, column: str, definition: str) -> None:
         columns = {row["name"] for row in self.db.execute(f"PRAGMA table_info({table})")}
